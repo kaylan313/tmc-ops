@@ -100,6 +100,23 @@ async function findOrCreateFolder(drive, parentId, name) {
   return created.data.id;
 }
 
+// Each employee's own Drive folder link (driveUploadFolderUrl, set on the
+// Team tab -- the same one shown to them for manual License/W9 uploads) is
+// where Heidi wants every signed/uploaded onboarding document to land, so
+// it's all in one place per person instead of split across their own
+// folder and a separate shared "Staff Onboarding" tree. Falls back to the
+// old shared-folder-by-name behavior only if no link is set yet, so
+// nothing is ever left with nowhere to file.
+function parseDriveFolderId(url) {
+  const match = /\/folders\/([a-zA-Z0-9_-]+)/.exec(String(url || ""));
+  return match ? match[1] : null;
+}
+async function resolveEmployeeFolderId(drive, assistant) {
+  const explicit = parseDriveFolderId(assistant.driveUploadFolderUrl);
+  if (explicit) return explicit;
+  return findOrCreateFolder(drive, EMPLOYEES_FOLDER_ID.value(), assistant.name || "Unnamed employee");
+}
+
 // Uploading HTML with a target mimeType of application/vnd.google-apps.document
 // tells Drive to convert it into a native, readable Google Doc instead of
 // just storing the raw .html file.
@@ -207,7 +224,7 @@ exports.fileEmployeeAgreementToDrive = onDocumentUpdated("settings/access", asyn
           if (!patched[f.htmlField]) continue;
           const prev = beforeById.get(a.id);
           if (prev && prev[f.htmlField] === patched[f.htmlField]) continue;
-          const folderId = await findOrCreateFolder(drive, EMPLOYEES_FOLDER_ID.value(), a.name || "Unnamed employee");
+          const folderId = await resolveEmployeeFolderId(drive, a);
           const dateStr = (patched[f.dateField] || new Date().toISOString()).slice(0, 10);
           const file = await uploadHtmlAsDoc(drive, folderId, `${a.name || "Employee"} — ${f.label} — ${dateStr}`, patched[f.htmlField]);
           console.log(`Filed ${f.label} for ${a.name} to Drive: ${file.webViewLink}`);
@@ -253,7 +270,7 @@ exports.submitDirectDepositInfo = onCall(async (request) => {
   `;
   try {
     const drive = await getDrive();
-    const folderId = await findOrCreateFolder(drive, EMPLOYEES_FOLDER_ID.value(), name);
+    const folderId = assistant ? await resolveEmployeeFolderId(drive, assistant) : await findOrCreateFolder(drive, EMPLOYEES_FOLDER_ID.value(), name);
     const file = await uploadHtmlAsDoc(drive, folderId, `${name} — Direct Deposit Authorization — ${todayStr}`, html);
     console.log(`Filed direct deposit info for ${name} to Drive: ${file.webViewLink}`);
     return { ok: true };
@@ -289,7 +306,7 @@ exports.processEmployeeUpload = onDocumentWritten("employeeUploads/{assistantId}
     if (!after[job.dataField]) continue;
     try {
       if (!drive) drive = await getDrive();
-      const folderId = await findOrCreateFolder(drive, EMPLOYEES_FOLDER_ID.value(), name);
+      const folderId = assistant ? await resolveEmployeeFolderId(drive, assistant) : await findOrCreateFolder(drive, EMPLOYEES_FOLDER_ID.value(), name);
       const dateStr = new Date().toISOString().slice(0, 10);
       const file = await uploadDataUrlAsFile(drive, folderId, `${name} — ${job.label} — ${dateStr}`, after[job.dataField]);
       console.log(`Filed ${job.label} for ${name} to Drive: ${file.webViewLink}`);
