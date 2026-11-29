@@ -11995,8 +11995,54 @@ function renderTimeTracking(){
       return { assistant:a, total, admin, manual, miles, driveMins };
     }).filter(r=>r.total>0 || r.assistant.active!==false).sort((a,b)=>b.total-a.total) : [];
 
+  const myEarnings = state.currentAssistant ? (()=>{
+    const a = state.currentAssistant;
+    const payPeriod = currentPayrollPeriod();
+    const hrs = payrollHoursForAssistant(a.id, payPeriod, false);
+    const driveMins = state.timeEntries.filter(e=>e.assistantId===a.id && new Date(e.clockIn) >= payPeriod.start && new Date(e.clockIn) < payPeriod.end).reduce((s,e)=>s+(driveMinutesOf(e)||0),0);
+    const hourlyPay = payrollAmountForAssistant(a, hrs);
+    const bonus = assistantBonusAmount(a, payPeriod);
+    const buildPay = buildPayForAssistantInPeriod(a.id, payPeriod);
+    const maintPay = maintenancePayForAssistantInPeriod(a.id, payPeriod);
+    const builds = buildPay + maintPay;
+    return { payPeriod, hrs, driveMins, hourlyPay, bonus, builds, total: hourlyPay+bonus+builds };
+  })() : null;
   return `
     <h2>Time Tracking</h2>
+    ${myEarnings ? `
+      <div class="card">
+        <div class="flex-between"><h3 style="margin:0;">What you're making this pay period</h3><span class="small">${formatPeriodRange(myEarnings.payPeriod)}</span></div>
+        <div class="stat-row" style="margin-top:10px;">
+          <div class="stat-tile">
+            <div class="stat-label">Hours</div>
+            <div class="stat-value">${myEarnings.hrs.toFixed(1)}</div>
+            <div class="stat-sub">${myEarnings.driveMins ? "incl. "+formatDriveMinutes(myEarnings.driveMins)+" driving" : "&nbsp;"}</div>
+          </div>
+          <div class="stat-tile">
+            <div class="stat-label">${state.currentAssistant.payType==="flat" ? "Flat pay" : "Hourly pay"}</div>
+            <div class="stat-value">$${myEarnings.hourlyPay.toFixed(2)}</div>
+            <div class="stat-sub">${payrollRateLabel(state.currentAssistant)}</div>
+          </div>
+          ${myEarnings.bonus>0 ? `
+          <div class="stat-tile">
+            <div class="stat-label">Bonus</div>
+            <div class="stat-value">$${myEarnings.bonus.toFixed(2)}</div>
+            <div class="stat-sub">&nbsp;</div>
+          </div>` : ""}
+          ${myEarnings.builds>0 ? `
+          <div class="stat-tile">
+            <div class="stat-label">Builds</div>
+            <div class="stat-value">$${myEarnings.builds.toFixed(2)}</div>
+            <div class="stat-sub">&nbsp;</div>
+          </div>` : ""}
+          <div class="stat-tile">
+            <div class="stat-label">Total so far</div>
+            <div class="stat-value">$${myEarnings.total.toFixed(2)}</div>
+            <div class="stat-sub">updates live as you clock time</div>
+          </div>
+        </div>
+      </div>
+    ` : ""}
     ${state.currentAssistant && active ? `
       <div class="card">
         <div class="flex-between">
