@@ -4292,6 +4292,12 @@ function nextOnboardingGateFor(assistant){
   if(!assistant.agreementSigned) return { type:"agreementGate", assistant };
   if(!assistant.handbookSigned) return { type:"handbookGate", assistant };
   if(!assistant.idUploadSubmittedAt) return { type:"idUploadGate", assistant };
+  // Required going forward for anyone still mid-onboarding (per Heidi's
+  // request, Nov 2026) — guarded by hasSeenAppGuide so it does NOT
+  // retroactively lock out existing staff who already finished onboarding
+  // under the old 30-day-grace-period rule (renderW9UploadCard below still
+  // nags them instead, unchanged).
+  if(!assistant.hasSeenAppGuide && !assistant.w9UploadSubmittedAt) return { type:"w9UploadGate", assistant };
   if(!assistant.hasSeenAppGuide) return { type:"appGuide", assistant };
   return null;
 }
@@ -13927,7 +13933,20 @@ async function submitW9Upload(assistantId){
   state.settings.assistants = state.settings.assistants.map(a=>a.id===assistantId ? { ...a, w9UploadSubmittedAt:new Date().toISOString() } : a);
   state.currentAssistant = state.settings.assistants.find(a=>a.id===assistantId);
   upsert("settings","access", { assistants: state.settings.assistants });
+  state.modal = nextOnboardingGateFor(state.currentAssistant);
   render();
+}
+function renderW9UploadGateModal(assistant){
+  return `
+    <div class="modal" style="width:420px;">
+      <h3>Upload your W9</h3>
+      <div class="small" style="margin-bottom:12px;">Welcome, ${assistant.name}. Upload your completed, signed W9 to finish setting up your account. This goes straight to your private HR folder — nobody on the team can see it in this app.</div>
+      <input type="file" id="w9_upload_file" accept=".pdf,image/*">
+      <div style="margin-top:14px;display:flex;justify-content:flex-end;">
+        <button id="w9_upload_btn" onclick="submitW9Upload('${assistant.id}')">Upload &amp; continue</button>
+      </div>
+    </div>
+  `;
 }
 function renderIdUploadGateModal(assistant){
   return `
@@ -16955,6 +16974,7 @@ function renderModal(){
     : state.modal.type==="agreementGate" ? renderAgreementGateModal(state.modal.assistant)
     : state.modal.type==="handbookGate" ? renderHandbookGateModal(state.modal.assistant)
     : state.modal.type==="idUploadGate" ? renderIdUploadGateModal(state.modal.assistant)
+    : state.modal.type==="w9UploadGate" ? renderW9UploadGateModal(state.modal.assistant)
     : state.modal.type==="reassignClient" ? renderReassignModal(state.modal.client)
     : state.modal.type==="timeEntryEditor" ? renderTimeEntryEditorModal(state.modal.entry)
     : state.modal.type==="driveMap" ? renderDriveMapModal()
@@ -16979,7 +16999,7 @@ function renderModal(){
     : state.modal.type==="suggestVendor" ? renderSuggestVendorModal()
     : state.modal.type==="renewalDecision" ? renderRenewalDecisionModal()
     : "";
-  const NON_DISMISSABLE_MODALS = ["changeCodeGate","waitingOnRateGate","agreementGate","handbookGate","idUploadGate","appGuide","weeklyTaskReview"];
+  const NON_DISMISSABLE_MODALS = ["changeCodeGate","waitingOnRateGate","agreementGate","handbookGate","idUploadGate","w9UploadGate","appGuide","weeklyTaskReview"];
   const dismissable = !NON_DISMISSABLE_MODALS.includes(state.modal.type);
   const dismiss = state.modal.type==="drivePrompt" ? "closeTimeModal()" : "closeModal()";
   return `<div class="modal-bg" onclick="${dismissable ? "if(event.target===this) "+dismiss : ""}">${content}</div>`;
