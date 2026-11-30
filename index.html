@@ -1449,7 +1449,13 @@ function cancelDrive(entryId){
   upsert("timeEntries", entryId, { driveStart: null }).then(()=>render());
 }
 // Shown under the "Currently clocked in" timer (dashboard + Time Tracking).
+// Errands never get drive controls — the whole trip IS the task (see
+// driveMilesSplit: an errand task bills 100% of any miles to the client
+// regardless of length), so there's nothing separate to track. Only a
+// commute-type task (a visit to the client's home/location) ever does.
 function renderDriveControls(entry){
+  const task = state.tasks.find(t=>t.id===entry.taskId);
+  if(task && task.isErrand) return "";
   if(state.driveBusy===entry.id) return `<div class="small" style="margin-top:8px;">Getting your location…</div>`;
   if(!entry.driveStart) return `<button class="secondary" style="margin-top:10px;" onclick="startDrive('${entry.id}')">🚗 Start drive</button>
     <div class="small" style="margin-top:4px;">Driving to this task? Tap when you pull out, then "I've arrived" when you get there — you'll stay clocked in.</div>`;
@@ -1467,6 +1473,13 @@ function renderDriveControls(entry){
 function requestClockIn(taskId, assistantId, note, clientId){
   if(activeEntryFor(assistantId)){ alert("You're already clocked in on another task. Clock out first."); return; }
   const task = state.tasks.find(t=>t.id===taskId);
+  // Errands skip the drive prompt entirely — only commute-type tasks ask
+  // "Are you driving to this?" (see renderDriveControls above).
+  if(task && task.isErrand){
+    const p = clockIn(taskId, assistantId, note, clientId);
+    if(p) p.then(()=>render());
+    return;
+  }
   state.modal = { type:"drivePrompt", mode:"in", taskId, assistantId, note: note||"", clientId: clientId||null,
     taskTitle: task ? task.title : "", returnTo: state.modal };
   render();
@@ -1488,9 +1501,10 @@ async function driveClockIn(driving){
 function requestClockOut(entryId){
   const e = state.timeEntries.find(x=>x.id===entryId);
   if(!e) return;
-  // Drive already finished, or miles already on it — nothing to ask.
-  if((e.driveStart && e.driveEnd) || e.driveMiles!=null){ clockOut(entryId, null).then(()=>render()); return; }
   const task = state.tasks.find(t=>t.id===e.taskId);
+  // Drive already finished, miles already on it, or this is an errand (no
+  // drive to account for — see requestClockIn) — nothing to ask.
+  if((task && task.isErrand) || (e.driveStart && e.driveEnd) || e.driveMiles!=null){ clockOut(entryId, null).then(()=>render()); return; }
   state.modal = { type:"drivePrompt", mode: e.driveStart ? "outUnfinished" : "outNoDrive", entryId,
     taskTitle: task ? task.title : "", drove: false, returnTo: state.modal };
   render();
@@ -13586,10 +13600,14 @@ const TEAM_POLICY_BOOK_HTML = `<h2 style="text-align:center;">MC<br>THE MODERN C
 <p>Errand-Based / Out-of-Office Tasks</p>
 <ul>
 <li>If you are leaving your home specifically to complete a client task — clock in when you leave your house. Your drive time is billable.</li>
-<li>Every time you clock in, the app asks <strong>"Are you driving to this?"</strong> Tap <strong>🚗 Yes, start my drive</strong> as you pull out, then <strong>I've arrived</strong> when you get there. If you're already clocked in, you can still tap <strong>🚗 Start drive</strong> under your running clock. When you clock out, the app checks that your drive was logged. If you forgot, you can type in the miles and minutes there. This logs your mileage — the client covers the first 10 miles of each trip and TMC covers anything over.</li>
+<li>Errands (pickups, drop-offs, shopping runs) don't ask about driving — the whole trip is already part of the task, so there's nothing separate to log. It doesn't matter how long the drive takes; only a commute to a client's home logs mileage (see below).</li>
 <li>If you are already out in the city and a client contacts you with a task while you're out — clock in when you begin the task itself, not from wherever you were.</li>
 </ul>
-<p><strong>EXAMPLE</strong><br/><em>SYou're already at Target doing personal shopping when a client texts you to pick something up nearby. Clock in when you leave to go get their item — not from home.A client asks you to pick up dry cleaning and you drive from home specifically for that task. Clock in when you pull out of your driveway.</em></p>
+<p><strong>EXAMPLE</strong><br/><em>You're already at Target doing personal shopping when a client texts you to pick something up nearby. Clock in when you leave to go get their item — not from home.</em><br/><em>A client asks you to pick up dry cleaning and you drive from home specifically for that task. Clock in when you pull out of your driveway.</em></p>
+<p>Visiting a Client's Home (Commute)</p>
+<ul>
+<li>Every time you clock in on a visit to a client's home, the app asks <strong>"Are you driving to this?"</strong> Tap <strong>🚗 Yes, start my drive</strong> as you pull out, then <strong>I've arrived</strong> when you get there. If you're already clocked in, you can still tap <strong>🚗 Start drive</strong> under your running clock. When you clock out, the app checks that your drive was logged. If you forgot, you can type in the miles and minutes there. This logs your mileage — the client covers the first 10 miles of each trip and TMC covers anything over.</li>
+</ul>
 <p>Office-Based Work</p>
 <ul>
 <li>Coming into the office for any reason — clock in when you arrive. Commute time to the office is not clocked.</li>
@@ -15352,7 +15370,7 @@ function appGuideHtml(){
     <ul>
       <li>Clock in on the specific task you're working — this is what makes the client's weekly report and hours-remaining accurate.</li>
       <li>"Clock in for Admin Work" is for anything that isn't tied to one client (team meetings, general to-dos) — it'll ask you to type what you're clocking in for first, so Kaylan knows what the time covers.</li>
-      <li>Every clock-in asks "Are you driving to this?" and every clock-out checks on your drive. Logging time manually or editing an entry lets you add a drive too.</li>
+      <li>Clocking in on a visit to a client's home asks "Are you driving to this?" and clocking out checks on your drive. Errand tasks (pickups, drop-offs, shopping runs) skip this — the whole trip is already part of the task.</li>
       <li>Forgot to clock out? Edit the clock-out time right on the entry — it'll just get flagged as manually edited, that's fine.</li>
       <li>Clocked into the wrong thing by accident? There's a ✕ next to every entry to delete it.</li>
     </ul>
