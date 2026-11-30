@@ -86,16 +86,21 @@ function escapeForDriveQuery(name) {
   return String(name || "").replace(/'/g, "\\'");
 }
 
+// supportsAllDrives/includeItemsFromAllDrives: without these, the Drive
+// API silently treats anything living in a Shared Drive as if it doesn't
+// exist at all (a bare 404, not a permission error) -- a well-known
+// gotcha, not specific to this folder.
 async function findOrCreateFolder(drive, parentId, name) {
   const safeName = escapeForDriveQuery(name);
   const q = `'${parentId}' in parents and name='${safeName}' and mimeType='application/vnd.google-apps.folder' and trashed=false`;
-  const existing = await drive.files.list({ q, fields: "files(id,name)", spaces: "drive" });
+  const existing = await drive.files.list({ q, fields: "files(id,name)", spaces: "drive", supportsAllDrives: true, includeItemsFromAllDrives: true });
   if (existing.data.files && existing.data.files.length) {
     return existing.data.files[0].id;
   }
   const created = await drive.files.create({
     requestBody: { name, mimeType: "application/vnd.google-apps.folder", parents: [parentId] },
     fields: "id",
+    supportsAllDrives: true,
   });
   return created.data.id;
 }
@@ -125,6 +130,7 @@ async function uploadHtmlAsDoc(drive, folderId, title, html) {
     requestBody: { name: title, mimeType: "application/vnd.google-apps.document", parents: [folderId] },
     media: { mimeType: "text/html", body: html },
     fields: "id, webViewLink",
+    supportsAllDrives: true,
   });
   return res.data;
 }
@@ -145,6 +151,7 @@ async function uploadDataUrlAsFile(drive, folderId, title, dataUrl) {
     requestBody: { name: title, parents: [folderId] },
     media: { mimeType, body: Readable.from(buffer) },
     fields: "id, webViewLink",
+    supportsAllDrives: true,
   });
   return res.data;
 }
