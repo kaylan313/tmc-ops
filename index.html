@@ -3884,6 +3884,29 @@ function renewalHandoffsOpen(){
   });
   return items.sort((a,b)=>new Date(a.handoff.decidedAt)-new Date(b.handoff.decidedAt));
 }
+// Heidi's heads-up whenever Tori logs a contact attempt on a RENEWAL
+// touchpoint specifically — not check-ins/drop-ins, those are Tori's own
+// business. "Seen" is tracked per touchpoint (renewalActivitySeenAt),
+// not per contactLog entry — reviewing once catches Heidi up on
+// everything logged so far; a later attempt on the same touchpoint shows
+// up again as new.
+function renewalTouchpointActivity(){
+  const items = [];
+  state.clients.filter(c=>c.id!==INTERNAL_CLIENT_ID && (!c.clientStatus || c.clientStatus==="active")).forEach(client=>{
+    (client.touchpoints||[]).filter(t=>t.renewal).forEach(t=>{
+      const seenAt = t.renewalActivitySeenAt ? new Date(t.renewalActivitySeenAt) : null;
+      const newEntries = (t.contactLog||[]).filter(e=> !seenAt || new Date(e.at) > seenAt);
+      if(newEntries.length) items.push({ client, touchpoint:t, entries:newEntries });
+    });
+  });
+  return items.sort((a,b)=> new Date(b.entries[b.entries.length-1].at) - new Date(a.entries[a.entries.length-1].at));
+}
+function markRenewalActivitySeen(clientId, touchpointId){
+  const client = state.clients.find(c=>c.id===clientId);
+  if(!client) return;
+  const touchpoints = client.touchpoints.map(t=> t.id===touchpointId ? { ...t, renewalActivitySeenAt:new Date().toISOString() } : t);
+  upsert("clients", clientId, { touchpoints });
+}
 // Every active client whose contract ends within 45 days, OR who has an
 // open renewal handoff, OR an open renewal:true touchpoint — Kaylan's
 // view across the whole renewal pipeline regardless of which stage it's
@@ -5028,6 +5051,19 @@ function renderDocsLeadColumn(assistant, d){
         <button class="secondary" onclick="ackTaskAssignment('${task.id}','${a.id}')">Got it</button>
       </div>`).join("")}
   `);
+  if(d.renewalActivity.length && canManageRenewalContracts()) sections.push(`
+    <div class="small" style="font-weight:600;margin:10px 0 4px;">Renewal activity from Tori</div>
+    ${d.renewalActivity.map(({client,touchpoint:t,entries})=>`
+      <div class="list-item" style="flex-direction:column;align-items:stretch;gap:6px;">
+        <div class="flex-between" style="align-items:flex-start;">
+          <div style="cursor:pointer;" onclick="viewClientMembership('${client.id}')">
+            <strong>${escHtml(client.name)}</strong> — ${escHtml(t.label)}
+            <div class="small" style="color:#8a7a72;">${entries.map(formatContactLogLine).join(" · ")}</div>
+          </div>
+          <button class="secondary" style="padding:3px 8px;font-size:12px;white-space:nowrap;" onclick="markRenewalActivitySeen('${client.id}','${t.id}')">Seen</button>
+        </div>
+      </div>`).join("")}
+  `);
   if(d.renewalHandoffs.length && canManageRenewalContracts()) sections.push(`
     <div class="small" style="font-weight:600;margin:10px 0 4px;">Renewal contracts in progress</div>
     ${d.renewalHandoffs.map(({client,handoff})=>{
@@ -5412,7 +5448,7 @@ function renderAdminDashboard(){
 
     <div class="row">
       ${renderOpsLeadColumn(opsLead, { unackedAssignments, clientCheckIns:clientCheckInsForOps, renewalCheckInEmails:renewalCheckInEmailsForOps, pending:pendingForOps, notStartedClients:notStartedClientsForOps, atRiskClients:atRiskClientsForOps, awaitingClient:awaitingClientForOps, paused:pausedForOps, overdue, pastDue })}
-      ${renderDocsLeadColumn(docsLead, { unackedAssignments, renewalHandoffs: renewalHandoffsOpen(), paymentsReady, maintenanceFeesDue: maintenanceFeesDue(), contractsReady, emailsNeeded:docsEmailsNeeded, termUpdateClients, vendorTicketsAwaitingMarkup: vendorTicketsAwaitingMarkup(), vendorTicketsAwaitingPayout: vendorTicketsAwaitingPayout(), nextPayoutDate: nextVendorPayoutDate() })}
+      ${renderDocsLeadColumn(docsLead, { unackedAssignments, renewalActivity: renewalTouchpointActivity(), renewalHandoffs: renewalHandoffsOpen(), paymentsReady, maintenanceFeesDue: maintenanceFeesDue(), contractsReady, emailsNeeded:docsEmailsNeeded, termUpdateClients, vendorTicketsAwaitingMarkup: vendorTicketsAwaitingMarkup(), vendorTicketsAwaitingPayout: vendorTicketsAwaitingPayout(), nextPayoutDate: nextVendorPayoutDate() })}
     </div>
 
     ${(renewingThisWeek.length || renewingNextWeek.length) ? `
