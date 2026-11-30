@@ -3934,7 +3934,7 @@ function renderTouchpointRow(client, t){
       </div>
       <span class="badge" style="background:${statusColor};margin:0;white-space:nowrap;">${CONTACT_STATUS_LABELS[contactStatus]}</span>
     </div>
-    ${(t.contactLog||[]).length ? `<div class="small" style="color:#8a7a72;">${t.contactLog.map(formatContactLogLine).join(" · ")}</div>` : ""}
+    ${(t.contactLog||[]).length ? `<div class="small" style="color:#8a7a72;display:flex;flex-direction:column;gap:2px;">${t.contactLog.map(e=>`<div>${formatContactLogLine(e)}${canLogOutreach() ? ` · <a href="#" onclick="event.stopPropagation();editTouchpointContactNote('${client.id}','${t.id}','${e.id}');return false;">Edit</a> · <a href="#" style="color:var(--danger);" onclick="event.stopPropagation();deleteTouchpointContactEntry('${client.id}','${t.id}','${e.id}');return false;">Delete</a>` : ""}</div>`).join("")}</div>` : ""}
     ${t.renewalDecision ? `<div class="small" style="font-weight:600;">Renewal: ${t.renewalDecision==='renewing'?'Renewing → '+TOUCHPOINT_STAGE_LABELS[t.renewalContractType]:t.renewalDecision==='notRenewing'?'Not renewing — '+escHtml(t.renewalNotRenewingReason||''):'Undecided — follow up '+parseYMD(t.renewalFollowUpDate).toLocaleDateString()}</div>` : ""}
     ${canAct ? `
     <div style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -3995,6 +3995,30 @@ function logTouchpointContact(clientId, touchpointId, method){
   const note = (prompt(CONTACT_METHOD_LABELS[method] + " — any notes? (optional)", "") || "").trim();
   const entry = { id:newId("contact"), method, at:new Date().toISOString(), note, by:actingPersonName() };
   const touchpoints = client.touchpoints.map(t=> t.id===touchpointId ? { ...t, contactLog:[...(t.contactLog||[]), entry] } : t);
+  upsert("clients", clientId, { touchpoints });
+}
+// Fixes a mis-logged attempt — wrong button pressed (delete it, then log
+// the right one) or a note that needs correcting. Not limited to open
+// touchpoints: a mistake logged right before marking complete still needs
+// fixing after the fact.
+function editTouchpointContactNote(clientId, touchpointId, entryId){
+  if(!canLogOutreach()){ alert("Only the Operations Lead (or admin) can edit this."); return; }
+  const client = state.clients.find(c=>c.id===clientId);
+  const t = client && client.touchpoints.find(x=>x.id===touchpointId);
+  const entry = t && (t.contactLog||[]).find(e=>e.id===entryId);
+  if(!entry) return;
+  const note = prompt("Edit note:", entry.note||"");
+  if(note===null) return;
+  const touchpoints = client.touchpoints.map(x=> x.id!==touchpointId ? x : { ...x, contactLog: x.contactLog.map(e=> e.id===entryId ? { ...e, note: note.trim() } : e) });
+  upsert("clients", clientId, { touchpoints });
+}
+function deleteTouchpointContactEntry(clientId, touchpointId, entryId){
+  if(!canLogOutreach()){ alert("Only the Operations Lead (or admin) can delete this."); return; }
+  if(!confirm("Delete this logged contact attempt? This can't be undone.")) return;
+  const client = state.clients.find(c=>c.id===clientId);
+  const t = client && client.touchpoints.find(x=>x.id===touchpointId);
+  if(!t) return;
+  const touchpoints = client.touchpoints.map(x=> x.id!==touchpointId ? x : { ...x, contactLog: (x.contactLog||[]).filter(e=>e.id!==entryId) });
   upsert("clients", clientId, { touchpoints });
 }
 // Requires at least a "Reached Client" entry (or a hit of the No Response
@@ -4188,7 +4212,7 @@ function renderClientTouchpointSchedule(client){
         ${history.map(t=>`
           <div class="list-item" style="flex-direction:column;align-items:stretch;gap:4px;">
             <div><strong>${escHtml(TOUCHPOINT_TYPE_LABELS[t.type]||t.type)}: ${escHtml(t.label)}</strong><span class="small"> · ${t.status==='skipped'?'skipped':'completed'} ${t.completedAt?new Date(t.completedAt).toLocaleDateString():''}${t.status!=='skipped'?' (due '+parseYMD(t.dueDate).toLocaleDateString()+')':''}</span>${t.completedNote?`<div class="small">${escHtml(t.completedNote)}</div>`:''}</div>
-            ${(t.contactLog||[]).length ? `<div class="small" style="color:#8a7a72;">${t.contactLog.map(formatContactLogLine).join(" · ")}</div>` : ""}
+            ${(t.contactLog||[]).length ? `<div class="small" style="color:#8a7a72;display:flex;flex-direction:column;gap:2px;">${t.contactLog.map(e=>`<div>${formatContactLogLine(e)}${canLogOutreach() ? ` · <a href="#" onclick="event.stopPropagation();editTouchpointContactNote('${client.id}','${t.id}','${e.id}');return false;">Edit</a> · <a href="#" style="color:var(--danger);" onclick="event.stopPropagation();deleteTouchpointContactEntry('${client.id}','${t.id}','${e.id}');return false;">Delete</a>` : ""}</div>`).join("")}</div>` : ""}
             ${t.renewalDecision ? `<div class="small" style="font-weight:600;">Renewal: ${t.renewalDecision==='renewing'?'Renewing → '+TOUCHPOINT_STAGE_LABELS[t.renewalContractType]:t.renewalDecision==='notRenewing'?'Not renewing — '+escHtml(t.renewalNotRenewingReason||''):'Undecided — follow up '+parseYMD(t.renewalFollowUpDate).toLocaleDateString()}</div>` : ""}
           </div>`).join("")}
       </div>` : ""}
