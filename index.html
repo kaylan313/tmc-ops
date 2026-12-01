@@ -531,6 +531,9 @@ let state = {
   role: null,            // 'admin' | 'team' | 'client'
   currentAssistant: null,
   currentClientId: null,
+  // Which person is signed in to the client portal — {id, name}. id "main"
+  // is the client's own portalCode; anything else is one of client.portalUsers.
+  currentPortalUser: null,
   settings: SEED_SETTINGS,
   firebaseError: null,
   clients: [],
@@ -747,6 +750,7 @@ function seedDemoData(){
     assistantIds: [heidiId],
     email: "test.client@example.com",
     portalCode: "demo123",
+    portalUsers: [ { id:"pu_demo_1", name:"Sam (spouse)", email:"sam@example.com", code:"demo456" } ],
     referredBy: heidiId,
     termType: "3month",
     termStartDate: new Date(now - 24*60*3600000).toISOString().slice(0,10),
@@ -802,7 +806,7 @@ function seedDemoData(){
     { id:"task_demo_6", title:"Schedule the vet appointment", clientId, status:"Pending approval", category:"Home",
       assignees:[heidiId], subtasks:[], discussion:[], description:"",
       clientRequestNote:"Biscuit is due for shots — could someone call and get him booked in the next couple weeks?",
-      requestedByClient:true, createdAt: new Date(now - 9*24*3600000).toISOString() },
+      requestedByClient:true, requestedByPortalUserId:"pu_demo_1", requestedByPortalName:"Sam (spouse)", createdAt: new Date(now - 9*24*3600000).toISOString() },
     { id:"task_demo_internal", title:"Team meeting", clientId: INTERNAL_CLIENT_ID, status:"Done", category:"Business",
       assignees:[heidiId], subtasks:[], discussion:[], description:"Weekly team sync.", completedAt: hoursAgo(20) },
     { id:"task_demo_reset", title:"Home reset — beds, kitchen, laundry", clientId, status:"Done", category:"Home",
@@ -925,16 +929,17 @@ function seedPreviewData(){
 // Floating bar shown on every screen in preview mode — makes it obvious the
 // data is fake and lets the viewer jump between roles without codes.
 const PREVIEW_ROLES = [
-  ["admin","Admin"], ["team","Assistant"], ["director","Dev Director"], ["newHire","New hire"], ["client","Client"], ["vendor","Vendor"]
+  ["admin","Admin"], ["team","Assistant"], ["director","Dev Director"], ["newHire","New hire"], ["client","Client"], ["client2","Client (2nd login)"], ["vendor","Vendor"]
 ];
 function previewRoleKey(){
   if(state.view==="login") return "login";
   if(isDevDirector()) return "director";
+  if(state.role==="client" && state.currentPortalUser && state.currentPortalUser.id!=="main") return "client2";
   if(state.role==="team" && state.currentAssistant && state.currentAssistant.id==="asst_preview_newhire") return "newHire";
   return state.role;
 }
 function switchPreviewRole(key){
-  state.modal = null; state.selectedClientId = null; state.currentAssistant = null; state.currentClientId = null; state.currentVendorId = null;
+  state.modal = null; state.selectedClientId = null; state.currentAssistant = null; state.currentClientId = null; state.currentPortalUser = null; state.currentVendorId = null;
   state.view = "app";
   // Mirror a real login: team roles start on their own tasks only.
   state.kanbanFilter.onlyMine = key==="team" || key==="director" || key==="newHire";
@@ -953,7 +958,12 @@ function switchPreviewRole(key){
     state.role = "team"; state.currentAssistant = hire; state.activeTab = "dashboard";
     state.modal = nextOnboardingGateFor(hire);
   }
-  else if(key==="client"){ state.role = "client"; state.currentClientId = state.clients[0].id; state.activeTab = "portal"; state.clientRequestDraft = { title:"", details:"", category:"Home" }; }
+  else if(key==="client" || key==="client2"){
+    const c = state.clients[0];
+    const second = key==="client2" && (c.portalUsers||[])[0];
+    state.role = "client"; state.currentClientId = c.id; state.activeTab = "portal"; state.clientRequestDraft = { title:"", details:"", category:"Home" };
+    state.currentPortalUser = second ? { id:second.id, name:second.name } : { id:"main", name: portalMainPerson(c).name };
+  }
   else if(key==="vendor"){ state.role = "vendor"; state.currentVendorId = state.vendors[0].id; }
   else { state.view = "login"; state.role = null; }
   render();
@@ -2692,6 +2702,7 @@ function respondToClientReview(taskId, response, note){
     // The server only emails assignees about answers from the client portal,
     // not staff marking a phone/text answer by hand (notifyAssistantsOnClientResponse).
     clientReviewRespondedByRole: state.role,
+    clientReviewRespondedByName: state.role==="client" ? currentPortalUserName() : null,
     // Changes requested puts it back into active work rather than letting
     // it sit in "Needs Client Review" showing a note nobody's acting on.
     ...(response==="changesRequested" ? { status: "In progress" } : {})
@@ -2714,7 +2725,8 @@ function clientRequestTaskChanges(taskId){
   respondToClientReview(taskId, "changesRequested", note.trim());
 }
 function respondToPushToNextMonth(taskId, response){
-  const payload = { pushToNextMonthResponse: response, pushToNextMonthRespondedAt: new Date().toISOString(), pushToNextMonthRespondedByRole: state.role };
+  const payload = { pushToNextMonthResponse: response, pushToNextMonthRespondedAt: new Date().toISOString(), pushToNextMonthRespondedByRole: state.role,
+    pushToNextMonthRespondedByName: state.role==="client" ? currentPortalUserName() : null };
   upsert("tasks", taskId, payload);
   const task = state.tasks.find(t=>t.id===taskId);
   if(task) Object.assign(task, payload);
@@ -4380,11 +4392,177 @@ function tryTeamLogin(code){
     subscribeAppData(); render();
   } else alert("Access code not recognized.");
 }
+// ---- Client portal people + section switches ----
+// A client can have several portal logins (e.g. the client, a spouse, an
+// office manager). The client's own portalCode is the "main" login; extra
+// people live in client.portalUsers = [{id, name, email, code}]. Whoever
+// signs in is remembered in state.currentPortalUser so requests, messages
+// and approvals record who sent them.
+function portalMainPerson(client){
+  return { id:"main", name: (client.portalContactName||"").trim() || client.name || "Client", email: client.email||"", code: client.portalCode||"" };
+}
+function portalPeople(client){
+  return [ ...(client.portalCode ? [portalMainPerson(client)] : []), ...(client.portalUsers||[]) ];
+}
+function findPortalLogin(code){
+  if(!code) return null;
+  for(const c of state.clients){
+    if(c.portalCode && c.portalCode===code) return { client:c, person:{ id:"main", name: portalMainPerson(c).name } };
+    const u = (c.portalUsers||[]).find(u=>u.code && u.code===code);
+    if(u) return { client:c, person:{ id:u.id, name:u.name||"Client" } };
+  }
+  return null;
+}
+// Returns the client name that already uses this code, or null. Codes must be
+// unique across every client, or one login would open the wrong portal.
+function portalCodeTakenBy(code, clientId, personId){
+  if(!code) return null;
+  for(const c of state.clients){
+    if(c.portalCode===code && !(c.id===clientId && personId==="main")) return c.name;
+    if((c.portalUsers||[]).some(u=>u.code===code && !(c.id===clientId && u.id===personId))) return c.name;
+  }
+  return null;
+}
+function currentPortalUserName(){
+  if(state.currentPortalUser && state.currentPortalUser.name) return state.currentPortalUser.name;
+  const client = state.clients.find(c=>c.id===state.currentClientId);
+  return client ? client.name : "Client";
+}
+// Portal text for "who did this": "You" if it was the person looking, else their name.
+function portalWho(name){
+  return !name || (state.currentPortalUser && state.currentPortalUser.name===name) ? "You" : escHtml(name);
+}
+// Sections of the client portal admin can switch off per client
+// (client.portalHidden = { key:true }). Missing = shown, so every existing
+// client keeps the full portal. The Service Agreement is never hideable —
+// a client has to be able to sign it.
+const PORTAL_SECTIONS = [
+  ["orientation","Schedule Home Orientation"],
+  ["buildProgress","Software build progress"],
+  ["requests","Request help with something"],
+  ["checkIn","Schedule a check-in with Kaylan"],
+  ["assistant","Your assistant (name, email, phone)"],
+  ["membership","Your membership (package, price, renewal, term)"],
+  ["hours","Hours used this period"],
+  ["openTasks","Open tasks (with approvals and messages)"],
+  ["weekly","This week's update"],
+  ["history","Task history"],
+  ["referral","Referral rewards"],
+  ["vendors","Vendors & inspections"],
+  ["specialDates","Special dates on file"],
+  ["activity","Activity log"]
+];
+function portalShows(client, key){ return !(client.portalHidden||{})[key]; }
+function togglePortalSection(clientId, key, on){
+  const client = state.clients.find(c=>c.id===clientId);
+  if(!client) return;
+  const portalHidden = { ...(client.portalHidden||{}) };
+  if(on) delete portalHidden[key]; else portalHidden[key] = true;
+  client.portalHidden = portalHidden;
+  upsert("clients", clientId, { portalHidden });
+  render();
+}
+function setPortalMainCode(clientId, code){
+  code = (code||"").trim();
+  const client = state.clients.find(c=>c.id===clientId);
+  if(!client) return;
+  const taken = portalCodeTakenBy(code, clientId, "main");
+  if(taken){ alert(`That code is already used by ${taken}. Pick a different one.`); render(); return; }
+  client.portalCode = code;
+  upsert("clients", clientId, { portalCode: code });
+  render();
+}
+function addPortalUser(clientId){
+  const client = state.clients.find(c=>c.id===clientId);
+  if(!client) return;
+  const name = document.getElementById("pu_name_"+clientId).value.trim();
+  const email = document.getElementById("pu_email_"+clientId).value.trim();
+  const code = document.getElementById("pu_code_"+clientId).value.trim();
+  if(!name){ alert("Add the person's name."); return; }
+  if(!code){ alert("Give them their own portal code."); return; }
+  const taken = portalCodeTakenBy(code, clientId, null);
+  if(taken){ alert(`That code is already used by ${taken}. Pick a different one.`); return; }
+  const portalUsers = [ ...(client.portalUsers||[]), { id:newId("pu"), name, email, code, addedAt:new Date().toISOString() } ];
+  client.portalUsers = portalUsers;
+  upsert("clients", clientId, { portalUsers });
+  render();
+}
+function updatePortalUserField(clientId, userId, field, value){
+  const client = state.clients.find(c=>c.id===clientId);
+  if(!client) return;
+  value = (value||"").trim();
+  if(field==="name" && !value){ alert("The name can't be blank."); render(); return; }
+  if(field==="code"){
+    if(!value){ alert("The code can't be blank. Use Remove to take away their access."); render(); return; }
+    const taken = portalCodeTakenBy(value, clientId, userId);
+    if(taken){ alert(`That code is already used by ${taken}. Pick a different one.`); render(); return; }
+  }
+  const portalUsers = (client.portalUsers||[]).map(u=>u.id===userId ? { ...u, [field]: value } : u);
+  client.portalUsers = portalUsers;
+  upsert("clients", clientId, { portalUsers });
+  render();
+}
+function removePortalUser(clientId, userId){
+  const client = state.clients.find(c=>c.id===clientId);
+  if(!client) return;
+  const u = (client.portalUsers||[]).find(x=>x.id===userId);
+  if(!u || !confirm(`Remove ${u.name}'s portal login? Their code stops working. Requests and messages they already sent stay.`)) return;
+  const portalUsers = (client.portalUsers||[]).filter(x=>x.id!==userId);
+  client.portalUsers = portalUsers;
+  upsert("clients", clientId, { portalUsers });
+  render();
+}
+function renderClientPortalSettings(client){
+  const extra = client.portalUsers||[];
+  return `
+    <div class="card">
+      <h3>Who can log in</h3>
+      <div class="small" style="margin-bottom:10px;">Each person gets their own code, so every request, message and approval shows who sent it. Codes must be different for every person and every client.</div>
+      <div class="list-item" style="flex-direction:column;align-items:stretch;gap:6px;">
+        <div class="small" style="font-weight:600;">Main contact</div>
+        <div class="row">
+          <div><label class="small">Name shown</label><input value="${escHtml(client.portalContactName||'')}" placeholder="${escHtml(client.name||'')}" onchange="updateClientField('${client.id}','portalContactName',this.value.trim())"></div>
+          <div><label class="small">Portal code</label><input value="${escHtml(client.portalCode||'')}" onchange="setPortalMainCode('${client.id}',this.value)"></div>
+        </div>
+      </div>
+      ${extra.map(u=>`
+      <div class="list-item" style="flex-direction:column;align-items:stretch;gap:6px;">
+        <div class="flex-between">
+          <div class="small" style="font-weight:600;">${escHtml(u.name||'')}</div>
+          <a href="#" onclick="removePortalUser('${client.id}','${u.id}');return false;">Remove</a>
+        </div>
+        <div class="row">
+          <div><label class="small">Name</label><input value="${escHtml(u.name||'')}" onchange="updatePortalUserField('${client.id}','${u.id}','name',this.value)"></div>
+          <div><label class="small">Email (optional)</label><input type="email" value="${escHtml(u.email||'')}" onchange="updatePortalUserField('${client.id}','${u.id}','email',this.value)"></div>
+          <div><label class="small">Portal code</label><input value="${escHtml(u.code||'')}" onchange="updatePortalUserField('${client.id}','${u.id}','code',this.value)"></div>
+        </div>
+      </div>`).join("")}
+      <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--cream-dark);">
+        <div class="small" style="font-weight:600;margin-bottom:6px;">Add another person</div>
+        <div class="row">
+          <div><label class="small">Name</label><input id="pu_name_${client.id}" placeholder="e.g. Sam (spouse)"></div>
+          <div><label class="small">Email (optional)</label><input type="email" id="pu_email_${client.id}"></div>
+          <div><label class="small">Their portal code</label><input id="pu_code_${client.id}" placeholder="a short word or PIN"></div>
+        </div>
+        <button class="secondary" style="margin-top:8px;" onclick="addPortalUser('${client.id}')">Add person</button>
+      </div>
+    </div>
+    <div class="card">
+      <h3>What shows in their portal</h3>
+      <div class="small" style="margin-bottom:10px;">Untick anything this client shouldn't see. It applies to everyone who logs in for this client. The Service Agreement always shows so they can sign it.</div>
+      ${PORTAL_SECTIONS.map(([key,label])=>`
+        <label style="display:flex;align-items:center;gap:8px;padding:4px 0;font-size:14px;">
+          <input type="checkbox" ${portalShows(client,key)?'checked':''} onchange="togglePortalSection('${client.id}','${key}',this.checked)"> ${label}
+        </label>`).join("")}
+    </div>
+  `;
+}
 function tryClientLogin(code){
   if(FIREBASE_AVAILABLE && FIREBASE_CONFIGURED && !state.clientsReady){ alert(notReadyMessage()); return; }
-  const match = state.clients.find(c=>c.portalCode && c.portalCode===code);
+  const login = findPortalLogin(code);
+  const match = login && login.client;
   if(match){
-    state.role="client"; state.currentClientId = match.id; state.view="app"; state.activeTab="portal";
+    state.role="client"; state.currentClientId = match.id; state.currentPortalUser = login.person; state.view="app"; state.activeTab="portal";
     state.clientRequestDraft = { title: "", details: "", category: "Home" };
     subscribeAppData(); render();
   } else alert("Client code not recognized.");
@@ -4398,7 +4576,7 @@ function tryVendorLogin(code){
   } else alert("Vendor code not recognized.");
 }
 function logout(){
-  state.role=null; state.currentAssistant=null; state.currentClientId=null; state.currentVendorId=null; state.view="login"; render();
+  state.role=null; state.currentAssistant=null; state.currentClientId=null; state.currentPortalUser=null; state.currentVendorId=null; state.view="login"; render();
 }
 
 // ---- 10. Rendering ----
@@ -4872,7 +5050,7 @@ function renderClientRequestsCard(tasks, opts){
             <div>
               <span class="badge ${t.category==='Home'?'home':'business'}">${t.category||'—'}</span>
               <strong>${t.title}</strong>
-              <span class="small">(${client?client.name:'Internal'})</span>
+              <span class="small">(${client?client.name:'Internal'}${t.requestedByPortalName && (!client || t.requestedByPortalName!==client.name) ? ' · from '+escHtml(t.requestedByPortalName) : ''})</span>
               ${opts.showAssistant ? `<span class="small"> · ${(t.assignees||[]).map(assistantName).join(', ') || 'unassigned'}</span>` : ""}
             </div>
             <div style="display:flex;gap:6px;">
@@ -9140,6 +9318,7 @@ function renderClientCRM(clientId){
   // single Profile tab's behavior before this split.
   const subtabs = [["profileDetails","Details"],["profileNotes","Notes & Dates"],["tasks","Tasks"],["profileContract","Contract & Payment"]];
   if(state.role==="admin") subtabs.push(["membership","Membership"]);
+  if(state.role==="admin" && client.id!==INTERNAL_CLIENT_ID) subtabs.push(["portal","Client Portal"]);
   if(canViewSoftware()) subtabs.push(["softwareBuild","Software Build"]);
   subtabs.push(["emailTemplates","Email Templates"]);
   // Which side(s) of the business this client is — with a jump between the
@@ -9177,6 +9356,7 @@ function renderClientCRM(clientId){
     ${state.crmSubTab==="profileContract" ? renderClientProfile(client).contract : ""}
     ${state.crmSubTab==="tasks" ? renderClientTasks(client) : ""}
     ${state.crmSubTab==="membership" && state.role==="admin" ? renderClientMembership(client) : ""}
+    ${state.crmSubTab==="portal" && state.role==="admin" ? renderClientPortalSettings(client) : ""}
     ${state.crmSubTab==="softwareBuild" && canViewSoftware() ? renderClientCategoryCard(client) + renderClientAddOnsSection(client) : ""}
     ${state.crmSubTab==="emailTemplates" ? renderClientEmailTemplates(client) : ""}
   `;
@@ -9231,7 +9411,7 @@ function renderClientOnboardingChecklist(client){
       <div class="flex-between"><h3>Onboarding checklist</h3><span class="small">${doneCount}/${items.length} done</span></div>
       <div class="small" style="margin-bottom:6px;">Home/business steps shown below are based on "Client type" further down — currently <strong>${serviceType}</strong>. Set it to "Both" for a client like Susan who needs both.</div>
       <div class="checklist-item"><span class="small">${assistantAssigned ? '✅' : '⬜'} Assistant assigned ${assistantAssigned ? '— '+escHtml(assistantRolesSummary(client)) : '(set on Membership tab)'}</span></div>
-      <div class="checklist-item"><span class="small">${portalCodeSet ? '✅' : '⬜'} Client portal code set ${portalCodeSet ? '' : '(set on Membership tab)'}</span></div>
+      <div class="checklist-item"><span class="small">${portalCodeSet ? '✅' : '⬜'} Client portal code set ${portalCodeSet ? '' : '(set on Client Portal tab)'}</span></div>
       <div class="checklist-item"><span class="small">${client.contractSigned || client.contractSignedExternally ? '✅' : '⬜'} Contract signed ${client.contractSigned ? '— by '+client.contractSignedName : client.contractSignedExternally ? '— signed externally' : '(sign it on the Service Agreement section below)'}</span></div>
       ${items.map(i=>`
         <div class="checklist-item">
@@ -10871,7 +11051,7 @@ function renderClientMembership(client){
         </div>
       </div>
       <div class="row" style="margin-top:10px;">
-        <div><label class="small">Client portal code</label><input id="portal_code_${client.id}" value="${client.portalCode||''}" onchange="updateClientField('${client.id}','portalCode',this.value)"></div>
+        <div><label class="small">Client portal code</label><input id="portal_code_${client.id}" value="${escHtml(client.portalCode||'')}" onchange="setPortalMainCode('${client.id}',this.value)"><div class="small">More logins and what they see: <a href="#" onclick="state.crmSubTab='portal';render();return false;">Client Portal tab</a></div></div>
         <div><label class="small">Client email (for weekly reports)</label><input id="portal_email_${client.id}" type="email" value="${client.email||''}" onchange="updateClientField('${client.id}','email',this.value)"></div>
       </div>
       <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--cream-dark);">
@@ -11946,7 +12126,7 @@ function renderKanbanCard(t){
       <div onclick="openTaskEditor('${t.id}',null)">
         <span class="badge ${t.category==='Home'?'home':'business'}">${t.category||'—'}</span>
         ${t.priority ? '<span class="badge" style="background:var(--danger);">⚑ Priority</span>' : ''}
-        ${t.requestedByClient ? '<span class="badge" style="background:var(--rose-dark);">Client request</span>' : ''}
+        ${t.requestedByClient ? `<span class="badge" style="background:var(--rose-dark);">Client request${t.requestedByPortalName ? ' · '+escHtml(t.requestedByPortalName) : ''}</span>` : ''}
         ${t.repeat ? `<span class="badge" style="background:#8a7a72;">🔁 ${repeatSummary(t.repeat)}</span>` : ''}
         <strong>${t.taskNumber ? `#${t.taskNumber} — ` : ''}${t.title}</strong>
         <div class="meta">${client?client.name:'Internal'} ${ (t.assignees||[]).length ? '· '+t.assignees.map(id=>{const a=state.settings.assistants.find(x=>x.id===id);return a?a.name:id;}).join(", ") : ''}</div>
@@ -15729,7 +15909,9 @@ async function submitClientTaskRequest(clientId){
     discussion: [],
     description: "",
     clientRequestNote: detailsEl.value.trim(),
-    requestedByClient: true
+    requestedByClient: true,
+    requestedByPortalUserId: state.currentPortalUser ? state.currentPortalUser.id : "main",
+    requestedByPortalName: currentPortalUserName()
   };
   if(requestImage) task.requestImage = requestImage;
 
@@ -15768,16 +15950,18 @@ function renderClientPortal(){
   const history = state.tasks.filter(t=>t.clientId===client.id && t.status==="Done")
     .sort((a,b)=> new Date(b.completedAt||0) - new Date(a.completedAt||0));
   const isSigned = !!(client.contractSigned || client.contractSignedExternally);
+  const show = key => portalShows(client, key);
+  const personName = currentPortalUserName();
   return app.innerHTML = `
     <div class="app-shell">
       <div class="sidebar">
         <div class="logo">TMC Portal</div>
-        <div class="who">${client.name}<div><a href="#" onclick="logout();return false;" style="color:#e8d9cf;">Log out</a></div></div>
+        <div class="who">${escHtml(client.name)}${personName!==client.name ? `<div class="small" style="color:#e8d9cf;">Signed in as ${escHtml(personName)}</div>` : ""}<div><a href="#" onclick="logout();return false;" style="color:#e8d9cf;">Log out</a></div></div>
       </div>
       <div class="main">
-        <h2>Welcome, ${client.name}</h2>
-        ${termEnd && isMembershipClient(client) ? `<div class="small" style="margin:-6px 0 12px;">Your current term ends <strong>${termEnd.toLocaleDateString()}</strong>${notice && noticeDays!==null && noticeDays>=0 ? ` · cancellation notice due by ${notice.toLocaleDateString()}` : ''}</div>` : ""}
-        ${!client.orientationBookingDismissed ? `
+        <h2>Welcome, ${escHtml(personName)}</h2>
+        ${termEnd && isMembershipClient(client) && show("membership") ? `<div class="small" style="margin:-6px 0 12px;">Your current term ends <strong>${termEnd.toLocaleDateString()}</strong>${notice && noticeDays!==null && noticeDays>=0 ? ` · cancellation notice due by ${notice.toLocaleDateString()}` : ''}</div>` : ""}
+        ${!client.orientationBookingDismissed && show("orientation") ? `
         <div class="card" style="border-left:4px solid var(--rose-dark);">
           <div class="flex-between">
             <div>
@@ -15794,7 +15978,7 @@ function renderClientPortal(){
         ${!isSigned ? `
         <div class="alert warn">Please review and sign your Service Agreement below to unlock the rest of your portal — requests, hours, task updates, and everything else become available once it's signed.</div>
         ` : ""}
-        ${isSigned ? (()=>{
+        ${isSigned && show("buildProgress") ? (()=>{
           const myBuild = (client.addOns||[]).find(a=>a.buildAssistantId && (a.buildTodos||[]).length);
           if(!myBuild) return "";
           const todos = myBuild.buildTodos;
@@ -15810,7 +15994,7 @@ function renderClientPortal(){
             <div class="progress-bar"><div style="width:${pct}%;"></div></div>
           </div>`;
         })() : ""}
-        ${isSigned ? `
+        ${isSigned && show("requests") ? `
         <div class="card">
           <h3>Request help with something</h3>
           <div class="small" style="margin-bottom:8px;">Submit a request and your assistant will review and confirm it shortly.</div>
@@ -15831,6 +16015,8 @@ function renderClientPortal(){
           </div>
           <button style="margin-top:10px;" id="reqSubmitBtn" onclick="submitClientTaskRequest('${client.id}')">Submit request</button>
         </div>
+        ` : ""}
+        ${isSigned && show("checkIn") ? `
         <div class="card">
           <h3>Need to talk to Kaylan?</h3>
           <div class="small" style="margin-bottom:8px;">Schedule a check-in for any issue or meeting you'd like to discuss.</div>
@@ -15841,7 +16027,7 @@ function renderClientPortal(){
           <h3>Service Agreement</h3>
           ${renderContractSectionBody(client)}
         </div>
-        ${isSigned && mainAssistantId(client) ? `
+        ${isSigned && show("assistant") && mainAssistantId(client) ? `
         <div class="card">
           <h3>Your assistant</h3>
           ${[mainAssistantId(client)].map(id=>{
@@ -15858,7 +16044,7 @@ function renderClientPortal(){
         </div>
         ` : ""}
         ${isSigned ? `
-        <div class="card">
+        ${show("membership") ? `<div class="card">
           <h3>Your membership</h3>
           <div class="row">
             <div><label class="small">Package</label><div>${tierInfo ? tierInfo.label : "Custom"} — $${client.packagePrice||0}, billed ${cycleLabel(client.cycleType).toLowerCase()}</div></div>
@@ -15866,16 +16052,16 @@ function renderClientPortal(){
             <div><label class="small">Term</label><div>${TERM_LABELS[client.termType]||"—"}</div></div>
           </div>
           ${termEnd ? `<div class="small" style="margin-top:10px;">Current term ends ${termEnd.toLocaleDateString()}.${notice ? ` Written cancellation notice is due by <strong>${notice.toLocaleDateString()}</strong>${noticeDays!==null && noticeDays>=0 ? ` (${noticeDays} day${noticeDays===1?'':'s'} left)` : noticeDays!==null ? ' — that date has passed, so this term will auto-renew per the agreement' : ''}.` : ''}</div>` : ""}
-        </div>
-        <div class="card">
+        </div>` : ""}
+        ${show("hours") ? `<div class="card">
           <h3>Hours used this period</h3>
           <div class="progress-bar"><div style="width:${Math.min(100,usagePct)}%;"></div></div>
           <div class="small">${used.toFixed(1)} / ${effectivePkg} hrs</div>
           ${overage.overHours>0
             ? `<div class="alert danger" style="margin-top:8px;">You're ${overage.overHours.toFixed(1)} hrs over your package this period — $${overage.amount.toFixed(2)} in overage at $${OVERAGE_RATE}/hr will be invoiced.</div>`
             : usagePct>=90 ? `<div class="alert warn" style="margin-top:8px;">You're at ${Math.round(usagePct)}% of your package hours this period.</div>` : ""}
-        </div>
-        <div class="card">
+        </div>` : ""}
+        ${show("openTasks") ? `<div class="card">
           <h3>Open tasks</h3>
           ${tasks.map(t=>`
             <div class="list-item" style="flex-direction:column;align-items:stretch;gap:6px;">
@@ -15883,6 +16069,7 @@ function renderClientPortal(){
                 <div>
                   <span class="badge ${t.category==='Home'?'home':'business'}">${t.category||'—'}</span>
                   ${t.title}
+                  ${t.requestedByPortalName ? `<div class="small">Requested by ${portalWho(t.requestedByPortalName)==='You' ? 'you' : escHtml(t.requestedByPortalName)}</div>` : ""}
                   ${(t.subtasks||[]).length ? `<div class="small">${(t.subtasks||[]).length} subtasks</div>` : ""}
                 </div>
                 <div style="text-align:right;">
@@ -15896,15 +16083,15 @@ function renderClientPortal(){
                 <button onclick="clientApproveTask('${t.id}')">Approve</button>
                 <button class="secondary" onclick="clientRequestTaskChanges('${t.id}')">Request changes</button>
               </div>` : ""}
-              ${t.clientReviewResponse==='approved' ? `<div class="small" style="color:var(--ok);">✓ You approved this${t.clientReviewRespondedAt?' on '+new Date(t.clientReviewRespondedAt).toLocaleDateString():''}.</div>` : ""}
-              ${t.clientReviewResponse==='changesRequested' ? `<div class="small" style="color:var(--warn);">You asked for changes${t.clientReviewRespondedAt?' on '+new Date(t.clientReviewRespondedAt).toLocaleDateString():''} — your assistant has been notified.</div>` : ""}
+              ${t.clientReviewResponse==='approved' ? `<div class="small" style="color:var(--ok);">✓ ${portalWho(t.clientReviewRespondedByName)} approved this${t.clientReviewRespondedAt?' on '+new Date(t.clientReviewRespondedAt).toLocaleDateString():''}.</div>` : ""}
+              ${t.clientReviewResponse==='changesRequested' ? `<div class="small" style="color:var(--warn);">${portalWho(t.clientReviewRespondedByName)} asked for changes${t.clientReviewRespondedAt?' on '+new Date(t.clientReviewRespondedAt).toLocaleDateString():''} — your assistant has been notified.</div>` : ""}
               ${t.pushToNextMonthAsked && !t.pushToNextMonthResponse ? `
               <div class="alert warn" style="margin:0;">
                 <div style="margin-bottom:6px;">Would you like to keep this on the list for now, or push it to next month's hours?</div>
                 <button class="secondary" onclick="clientKeepTask('${t.id}')">Keep as is</button>
                 <button onclick="clientPushTaskToNextMonth('${t.id}')">Push to next month</button>
               </div>` : ""}
-              ${t.pushToNextMonthResponse ? `<div class="small">You asked to ${t.pushToNextMonthResponse==='push'?'push this to next month':'keep this as is'}${t.pushToNextMonthRespondedAt?' on '+new Date(t.pushToNextMonthRespondedAt).toLocaleDateString():''}.</div>` : ""}
+              ${t.pushToNextMonthResponse ? `<div class="small">${portalWho(t.pushToNextMonthRespondedByName)} asked to ${t.pushToNextMonthResponse==='push'?'push this to next month':'keep this as is'}${t.pushToNextMonthRespondedAt?' on '+new Date(t.pushToNextMonthRespondedAt).toLocaleDateString():''}.</div>` : ""}
               <div style="padding-left:8px;border-left:2px solid var(--cream-dark);">
                 ${(t.discussion||[]).map(d=>`<div class="small" style="margin-bottom:4px;"><strong>${d.author}</strong>: ${d.text}</div>`).join("") || `<div class="small">No messages yet on this task.</div>`}
                 <div style="display:flex;gap:6px;margin-top:6px;">
@@ -15914,8 +16101,8 @@ function renderClientPortal(){
               </div>
             </div>
           `).join("") || `<div class="small">No open tasks.</div>`}
-        </div>
-        <div class="card">
+        </div>` : ""}
+        ${show("weekly") ? `<div class="card">
           <h3>This week's update</h3>
           <div class="small" style="margin-bottom:8px;">${formatPeriodRange(weekReport.week)}</div>
           <div class="small" style="margin-bottom:8px;">Time logged this week: <strong>${formatHoursMinutes(weekReport.hoursThisWindow)}</strong></div>
@@ -15941,8 +16128,8 @@ function renderClientPortal(){
               <span class="small">${hoursForTask(t.id).toFixed(1)} hrs</span>
             </div>
           `).join("") || `<div class="small">Nothing in progress right now.</div>`}
-        </div>
-        <div class="card">
+        </div>` : ""}
+        ${show("history") ? `<div class="card">
           <h3>Task history</h3>
           <div class="small" style="margin-bottom:8px;">Everything completed for you, not just this week.</div>
           ${history.length ? history.slice(0,25).map(t=>`
@@ -15957,13 +16144,13 @@ function renderClientPortal(){
               </div>
             </div>
           `).join("") : `<div class="small">Nothing completed yet.</div>`}
-        </div>
-        <div class="card">
+        </div>` : ""}
+        ${show("referral") ? `<div class="card">
           <h3>Referral rewards</h3>
           <div class="small" style="margin-bottom:8px;">Refer someone who signs a 3-month term or longer and earn 20% off one month of your own service.</div>
           <div class="small">${discountStatus.earned} referral${discountStatus.earned===1?'':'s'} qualified so far &middot; ${discountStatus.redeemed} discount month${discountStatus.redeemed===1?'':'s'} used &middot; <strong>${discountStatus.available} available</strong></div>
-        </div>
-        <div class="card">
+        </div>` : ""}
+        ${show("vendors") ? `<div class="card">
           <h3>Vendors & inspections</h3>
           ${(client.vendors||[]).map(v=>{
             const company = v.company!=null ? v.company : (v.name||'');
@@ -15971,15 +16158,15 @@ function renderClientPortal(){
           }).join("")}
           ${(client.inspections||[]).map(ins=>`<div class="list-item"><div>${ins.name}</div><span class="small">next due: ${ins.nextDue ? parseYMD(ins.nextDue).toLocaleDateString() : "not set"}</span></div>`).join("")}
           ${(!client.vendors||!client.vendors.length) && (!client.inspections||!client.inspections.length) ? `<div class="small">Nothing on file yet.</div>` : ""}
-        </div>
-        <div class="card">
+        </div>` : ""}
+        ${show("specialDates") ? `<div class="card">
           <h3>Special dates on file</h3>
           ${(client.specialDates||[]).map(d=>`<div class="list-item"><div>${d.label}</div><span class="small">${d.date} (recurs yearly)</span></div>`).join("") || `<div class="small">None recorded.</div>`}
-        </div>
-        <div class="card">
+        </div>` : ""}
+        ${show("activity") ? `<div class="card">
           <h3>Activity log</h3>
           ${(client.notes||[]).slice().reverse().slice(0,10).map(n=>`<div class="list-item"><div>${n.text}</div><span class="small">${new Date(n.date).toLocaleDateString()}</span></div>`).join("") || `<div class="small">No activity yet.</div>`}
-        </div>
+        </div>` : ""}
         ` : ""}
       </div>
     </div>
@@ -16139,6 +16326,7 @@ function renderTaskEditorModal(task){
         <h3>${task.title ? "Edit task" : "New task"}${task.taskNumber ? ` <span class="small">#${task.taskNumber}</span>` : ''}</h3>
         ${task.id && state.tasks.find(t=>t.id===task.id) ? `<span class="small">${hoursForTask(task.id).toFixed(1)} hrs logged &mdash; check this matches your clock-ins</span>` : ""}
       </div>
+      ${task.requestedByClient && task.requestedByPortalName ? `<div class="small" style="margin-bottom:6px;">Requested through the portal by <strong>${escHtml(task.requestedByPortalName)}</strong>${task.createdAt?' on '+new Date(task.createdAt).toLocaleDateString():''}</div>` : ""}
       ${task.requestedByClient && task.clientRequestNote ? `<div class="alert warn">Client's original request: &ldquo;${task.clientRequestNote}&rdquo;</div>` : ""}
       ${task.requestImage ? `<img src="${task.requestImage}" style="max-width:100%;max-height:280px;border-radius:8px;margin-bottom:10px;display:block;cursor:pointer;" onclick="openImageViewer('${task.requestImage}')">` : ""}
       <div class="row"><div><label class="small">Title</label><input id="tf_title" value="${task.title||''}" oninput="state.modal.task.title=this.value"></div></div>
@@ -16190,9 +16378,9 @@ function renderTaskEditorModal(task){
       <div class="card" style="margin-top:8px;background:var(--cream);">
         <div class="small" style="font-weight:600;margin-bottom:4px;">Client review</div>
         ${task.clientReviewResponse==='approved'
-          ? `<div class="small" style="color:var(--ok);">✓ Approved by the client${task.clientReviewRespondedAt?' on '+new Date(task.clientReviewRespondedAt).toLocaleDateString():''}.</div>`
+          ? `<div class="small" style="color:var(--ok);">✓ Approved by ${task.clientReviewRespondedByName ? escHtml(task.clientReviewRespondedByName) : 'the client'}${task.clientReviewRespondedAt?' on '+new Date(task.clientReviewRespondedAt).toLocaleDateString():''}.</div>`
           : task.clientReviewResponse==='changesRequested'
-            ? `<div class="small" style="color:var(--warn);">⚠ Client asked for changes${task.clientReviewRespondedAt?' on '+new Date(task.clientReviewRespondedAt).toLocaleDateString():''}: &ldquo;${escHtml(task.clientReviewResponseNote||'')}&rdquo;</div>`
+            ? `<div class="small" style="color:var(--warn);">⚠ ${task.clientReviewRespondedByName ? escHtml(task.clientReviewRespondedByName) : 'Client'} asked for changes${task.clientReviewRespondedAt?' on '+new Date(task.clientReviewRespondedAt).toLocaleDateString():''}: &ldquo;${escHtml(task.clientReviewResponseNote||'')}&rdquo;</div>`
             : `<div class="small">Not yet reviewed by the client${task.clientReviewRequestedAt?' — asked '+new Date(task.clientReviewRequestedAt).toLocaleDateString():''}. If they use the portal, this shows there automatically; otherwise send the email below.</div>`}
         <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;">
           <button class="secondary" onclick="emailClientForReview('${task.id}')">Email client to review</button>
@@ -16206,7 +16394,7 @@ function renderTaskEditorModal(task){
       <div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--cream-dark);">
         <div class="small" style="font-weight:600;margin-bottom:4px;">Push to next month?</div>
         ${task.pushToNextMonthResponse ? `
-          <div class="small">Client said: <strong>${task.pushToNextMonthResponse==='push'?'push it to next month':'keep it as is'}</strong>${task.pushToNextMonthRespondedAt?' — '+new Date(task.pushToNextMonthRespondedAt).toLocaleDateString():''}.</div>
+          <div class="small">${task.pushToNextMonthRespondedByName ? escHtml(task.pushToNextMonthRespondedByName) : 'Client'} said: <strong>${task.pushToNextMonthResponse==='push'?'push it to next month':'keep it as is'}</strong>${task.pushToNextMonthRespondedAt?' — '+new Date(task.pushToNextMonthRespondedAt).toLocaleDateString():''}.</div>
           <button class="secondary" style="margin-top:6px;" onclick="state.modal.task.pushToNextMonthAsked=false;state.modal.task.pushToNextMonthAskedAt=null;state.modal.task.pushToNextMonthResponse=null;state.modal.task.pushToNextMonthRespondedAt=null;render();">Clear</button>
         ` : task.pushToNextMonthAsked ? `
           <div class="small">Asked${task.pushToNextMonthAskedAt?' on '+new Date(task.pushToNextMonthAskedAt).toLocaleDateString():''} — no answer yet. If they use the portal, this shows there automatically; otherwise send the email below.</div>
@@ -16481,9 +16669,8 @@ function addClientTaskComment(taskId){
   if(!text) return;
   const task = state.tasks.find(t=>t.id===taskId);
   if(!task) return;
-  const client = state.clients.find(c=>c.id===state.currentClientId);
-  const author = (client ? client.name : "Client") + " (Client)";
-  const discussion = [...(task.discussion||[]), { id:newId("comment"), author, text, date:new Date().toISOString() }];
+  const author = currentPortalUserName() + " (Client)";
+  const discussion = [...(task.discussion||[]), { id:newId("comment"), author, authorPortalUserId: state.currentPortalUser ? state.currentPortalUser.id : "main", text, date:new Date().toISOString() }];
   upsert("tasks", taskId, { discussion });
   render();
 }

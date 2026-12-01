@@ -193,3 +193,10 @@ When working with Hannah:
 - This is a working agreement, not a lock — she's using Kaylan's own computer and GitHub login, so it can't be technically enforced from here.
 
 When working with Kaylan: no restrictions beyond the rest of this file.
+
+## Client portal: several logins + section switches (Dec 2026)
+
+- A client can have several portal logins. `client.portalCode` is the **main** login (name shown = `portalContactName`, else the client name); extra people are `client.portalUsers = [{id, name, email, code}]`. Codes must be unique across every client and person (`portalCodeTakenBy`). Managed on the admin-only **Client Portal** tab of the client page.
+- Whoever signs in is `state.currentPortalUser` ({id, name}; id `"main"` for the main code). Requests save `requestedByPortalUserId` / `requestedByPortalName`; portal comments use the person's name as author (+ `authorPortalUserId`); approvals/push answers save `clientReviewRespondedByName` / `pushToNextMonthRespondedByName`. Staff see the name on the task card badge, the Requests card, and the task editor.
+- **Section switches:** `client.portalHidden = { key:true }` hides that portal section for everyone on that client (keys in `PORTAL_SECTIONS`). Missing = shown. The Service Agreement can't be hidden.
+- Not done yet: the notification emails in `functions/index.js` still say the client's name, not the person's, and `validateLogin` (not wired in) only knows `portalCode`.
