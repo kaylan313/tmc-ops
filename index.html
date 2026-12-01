@@ -751,6 +751,7 @@ function seedDemoData(){
     email: "test.client@example.com",
     portalCode: "demo123",
     portalUsers: [ { id:"pu_demo_1", name:"Sam (spouse)", email:"sam@example.com", code:"demo456" } ],
+    portalLinks: [ { id:"pl_demo_1", label:"Estate Manager", url:"https://example.com/estate-manager" }, { id:"pl_demo_2", label:"Home inventory", url:"" } ],
     referredBy: heidiId,
     termType: "3month",
     termStartDate: new Date(now - 24*60*3600000).toISOString().slice(0,10),
@@ -4433,6 +4434,7 @@ function currentPortalUserName(){
 // client keeps the full portal. The Service Agreement is never hideable —
 // a client has to be able to sign it.
 const PORTAL_SECTIONS = [
+  ["links","Your links (e.g. Estate Manager)"],
   ["orientation","Schedule Home Orientation"],
   ["buildProgress","Software build progress"],
   ["requests","Request help with something"],
@@ -4508,8 +4510,60 @@ function removePortalUser(clientId, userId){
   upsert("clients", clientId, { portalUsers });
   render();
 }
+// Links shown as buttons in a client's portal (client.portalLinks =
+// [{id, label, url}]), e.g. a link to that client's Estate Manager. A link
+// with no web address yet is kept here but hidden from the client.
+function safePortalUrl(url){
+  url = (url||"").trim();
+  if(!url) return "";
+  if(/^[a-z][a-z0-9+.-]*:/i.test(url) && !/^https?:\/\//i.test(url)) return ""; // javascript:, mailto:, etc.
+  if(!/^https?:\/\//i.test(url)) url = "https://" + url;
+  try{
+    const u = new URL(url);
+    return (u.protocol==="https:" || u.protocol==="http:") && u.hostname.includes(".") && !/\s/.test(url) ? u.href : "";
+  }catch(e){ return ""; }
+}
+function addPortalLink(clientId){
+  const client = state.clients.find(c=>c.id===clientId);
+  if(!client) return;
+  const label = document.getElementById("pl_label_"+clientId).value.trim();
+  const rawUrl = document.getElementById("pl_url_"+clientId).value.trim();
+  if(!label){ alert("Give the link a name, e.g. Estate Manager."); return; }
+  const url = safePortalUrl(rawUrl);
+  if(rawUrl && !url){ alert("That web address doesn't look right."); return; }
+  const portalLinks = [ ...(client.portalLinks||[]), { id:newId("pl"), label, url } ];
+  client.portalLinks = portalLinks;
+  upsert("clients", clientId, { portalLinks });
+  render();
+}
+function updatePortalLinkField(clientId, linkId, field, value){
+  const client = state.clients.find(c=>c.id===clientId);
+  if(!client) return;
+  value = (value||"").trim();
+  if(field==="label" && !value){ alert("The name can't be blank."); render(); return; }
+  if(field==="url"){
+    const url = safePortalUrl(value);
+    if(value && !url){ alert("That web address doesn't look right."); render(); return; }
+    value = url;
+  }
+  const portalLinks = (client.portalLinks||[]).map(l=>l.id===linkId ? { ...l, [field]: value } : l);
+  client.portalLinks = portalLinks;
+  upsert("clients", clientId, { portalLinks });
+  render();
+}
+function removePortalLink(clientId, linkId){
+  const client = state.clients.find(c=>c.id===clientId);
+  if(!client) return;
+  const l = (client.portalLinks||[]).find(x=>x.id===linkId);
+  if(!l || !confirm(`Remove the "${l.label}" link from this client's portal?`)) return;
+  const portalLinks = (client.portalLinks||[]).filter(x=>x.id!==linkId);
+  client.portalLinks = portalLinks;
+  upsert("clients", clientId, { portalLinks });
+  render();
+}
 function renderClientPortalSettings(client){
   const extra = client.portalUsers||[];
+  const links = client.portalLinks||[];
   return `
     <div class="card">
       <h3>Who can log in</h3>
@@ -4541,6 +4595,29 @@ function renderClientPortalSettings(client){
           <div><label class="small">Their portal code</label><input id="pu_code_${client.id}" placeholder="a short word or PIN"></div>
         </div>
         <button class="secondary" style="margin-top:8px;" onclick="addPortalUser('${client.id}')">Add person</button>
+      </div>
+    </div>
+    <div class="card">
+      <h3>Links in their portal</h3>
+      <div class="small" style="margin-bottom:10px;">Buttons at the top of this client's portal, e.g. their Estate Manager. A link with no web address yet stays hidden from the client until you add one.</div>
+      ${links.map(l=>`
+      <div class="list-item" style="flex-direction:column;align-items:stretch;gap:6px;">
+        <div class="flex-between">
+          <div class="small" style="font-weight:600;">${escHtml(l.label||'')}${l.url ? '' : ' <span class="badge" style="background:var(--warn);">needs link</span>'}</div>
+          <a href="#" onclick="removePortalLink('${client.id}','${l.id}');return false;">Remove</a>
+        </div>
+        <div class="row">
+          <div><label class="small">Name</label><input value="${escHtml(l.label||'')}" onchange="updatePortalLinkField('${client.id}','${l.id}','label',this.value)"></div>
+          <div><label class="small">Web address</label><input value="${escHtml(l.url||'')}" placeholder="https://…" onchange="updatePortalLinkField('${client.id}','${l.id}','url',this.value)"></div>
+        </div>
+      </div>`).join("")}
+      <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--cream-dark);">
+        <div class="small" style="font-weight:600;margin-bottom:6px;">Add a link</div>
+        <div class="row">
+          <div><label class="small">Name</label><input id="pl_label_${client.id}" placeholder="e.g. Estate Manager"></div>
+          <div><label class="small">Web address (can add later)</label><input id="pl_url_${client.id}" placeholder="https://…"></div>
+        </div>
+        <button class="secondary" style="margin-top:8px;" onclick="addPortalLink('${client.id}')">Add link</button>
       </div>
     </div>
     <div class="card">
@@ -15958,6 +16035,14 @@ function renderClientPortal(){
       <div class="main">
         <h2>Welcome, ${escHtml(personName)}</h2>
         ${termEnd && isMembershipClient(client) && show("membership") ? `<div class="small" style="margin:-6px 0 12px;">Your current term ends <strong>${termEnd.toLocaleDateString()}</strong>${notice && noticeDays!==null && noticeDays>=0 ? ` · cancellation notice due by ${notice.toLocaleDateString()}` : ''}</div>` : ""}
+        ${show("links") && (client.portalLinks||[]).some(l=>safePortalUrl(l.url)) ? `
+        <div class="card">
+          <h3>Your links</h3>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            ${(client.portalLinks||[]).filter(l=>safePortalUrl(l.url)).map(l=>`<a href="${escHtml(safePortalUrl(l.url))}" target="_blank" rel="noopener"><button>${escHtml(l.label||'Open')} ↗</button></a>`).join("")}
+          </div>
+        </div>
+        ` : ""}
         ${!client.orientationBookingDismissed && show("orientation") ? `
         <div class="card" style="border-left:4px solid var(--rose-dark);">
           <div class="flex-between">
