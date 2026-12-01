@@ -5047,6 +5047,7 @@ function renderClientRequestsCard(tasks, opts){
               <span class="badge ${t.category==='Home'?'home':'business'}">${t.category||'—'}</span>
               <strong>${t.title}</strong>
               <span class="small">(${client?client.name:'Internal'})</span>
+              ${t.requestedByPortalName ? `<div class="small">Requested by ${escHtml(t.requestedByPortalName)}</div>` : ""}
               <div class="small">Assigned to ${(t.assignees||[]).map(assistantName).join(', ') || 'no one yet'}</div>
             </div>
             <div style="display:flex;gap:6px;">
@@ -5150,7 +5151,7 @@ function renderOpsLeadColumn(assistant, d){
     ${d.pending.map(t=>{
       const client = state.clients.find(c=>c.id===t.clientId);
       return `<div class="list-item" style="cursor:pointer;" onclick="openTaskEditor('${t.id}',null)">
-        <div><strong>${t.title}</strong><span class="small"> · ${client?client.name:'Internal'} · ${(t.assignees||[]).map(assistantName).join(', ')||'unassigned'}</span></div>
+        <div><strong>${t.title}</strong><span class="small"> · ${client?client.name:'Internal'}${t.requestedByPortalName ? ' · requested by '+escHtml(t.requestedByPortalName) : ''} · assigned to ${(t.assignees||[]).map(assistantName).join(', ')||'no one yet'}</span></div>
       </div>`;
     }).join("")}
   `);
@@ -12122,7 +12123,7 @@ function renderKanbanCard(t){
       <div onclick="openTaskEditor('${t.id}',null)">
         <span class="badge ${t.category==='Home'?'home':'business'}">${t.category||'—'}</span>
         ${t.priority ? '<span class="badge" style="background:var(--danger);">⚑ Priority</span>' : ''}
-        ${t.requestedByClient ? `<span class="badge" style="background:var(--rose-dark);">Client request</span>` : ''}
+        ${t.requestedByClient ? `<span class="badge" style="background:var(--rose-dark);">Client request${t.requestedByPortalName ? ' · '+escHtml(t.requestedByPortalName) : ''}</span>` : ''}
         ${t.repeat ? `<span class="badge" style="background:#8a7a72;">🔁 ${repeatSummary(t.repeat)}</span>` : ''}
         <strong>${t.taskNumber ? `#${t.taskNumber} — ` : ''}${t.title}</strong>
         <div class="meta">${client?client.name:'Internal'} ${ (t.assignees||[]).length ? '· '+t.assignees.map(id=>{const a=state.settings.assistants.find(x=>x.id===id);return a?a.name:id;}).join(", ") : ''}</div>
@@ -16321,6 +16322,7 @@ function renderTaskEditorModal(task){
         <h3>${task.title ? "Edit task" : "New task"}${task.taskNumber ? ` <span class="small">#${task.taskNumber}</span>` : ''}</h3>
         ${task.id && state.tasks.find(t=>t.id===task.id) ? `<span class="small">${hoursForTask(task.id).toFixed(1)} hrs logged &mdash; check this matches your clock-ins</span>` : ""}
       </div>
+      ${task.requestedByClient && task.requestedByPortalName ? `<div class="small" style="margin-bottom:6px;">Requested through the portal by <strong>${escHtml(task.requestedByPortalName)}</strong>${task.createdAt?' on '+new Date(task.createdAt).toLocaleDateString():''}</div>` : ""}
       ${task.requestedByClient && task.clientRequestNote ? `<div class="alert warn">Client's original request: &ldquo;${task.clientRequestNote}&rdquo;</div>` : ""}
       ${task.requestImage ? `<img src="${task.requestImage}" style="max-width:100%;max-height:280px;border-radius:8px;margin-bottom:10px;display:block;cursor:pointer;" onclick="openImageViewer('${task.requestImage}')">` : ""}
       <div class="row"><div><label class="small">Title</label><input id="tf_title" value="${task.title||''}" oninput="state.modal.task.title=this.value"></div></div>
@@ -16372,9 +16374,9 @@ function renderTaskEditorModal(task){
       <div class="card" style="margin-top:8px;background:var(--cream);">
         <div class="small" style="font-weight:600;margin-bottom:4px;">Client review</div>
         ${task.clientReviewResponse==='approved'
-          ? `<div class="small" style="color:var(--ok);">✓ Approved by the client${task.clientReviewRespondedAt?' on '+new Date(task.clientReviewRespondedAt).toLocaleDateString():''}.</div>`
+          ? `<div class="small" style="color:var(--ok);">✓ Approved by ${task.clientReviewRespondedByName ? escHtml(task.clientReviewRespondedByName) : 'the client'}${task.clientReviewRespondedAt?' on '+new Date(task.clientReviewRespondedAt).toLocaleDateString():''}.</div>`
           : task.clientReviewResponse==='changesRequested'
-            ? `<div class="small" style="color:var(--warn);">⚠ Client asked for changes${task.clientReviewRespondedAt?' on '+new Date(task.clientReviewRespondedAt).toLocaleDateString():''}: &ldquo;${escHtml(task.clientReviewResponseNote||'')}&rdquo;</div>`
+            ? `<div class="small" style="color:var(--warn);">⚠ ${task.clientReviewRespondedByName ? escHtml(task.clientReviewRespondedByName) : 'Client'} asked for changes${task.clientReviewRespondedAt?' on '+new Date(task.clientReviewRespondedAt).toLocaleDateString():''}: &ldquo;${escHtml(task.clientReviewResponseNote||'')}&rdquo;</div>`
             : `<div class="small">Not yet reviewed by the client${task.clientReviewRequestedAt?' — asked '+new Date(task.clientReviewRequestedAt).toLocaleDateString():''}. If they use the portal, this shows there automatically; otherwise send the email below.</div>`}
         <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;">
           <button class="secondary" onclick="emailClientForReview('${task.id}')">Email client to review</button>
@@ -16388,7 +16390,7 @@ function renderTaskEditorModal(task){
       <div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--cream-dark);">
         <div class="small" style="font-weight:600;margin-bottom:4px;">Push to next month?</div>
         ${task.pushToNextMonthResponse ? `
-          <div class="small">Client said: <strong>${task.pushToNextMonthResponse==='push'?'push it to next month':'keep it as is'}</strong>${task.pushToNextMonthRespondedAt?' — '+new Date(task.pushToNextMonthRespondedAt).toLocaleDateString():''}.</div>
+          <div class="small">${task.pushToNextMonthRespondedByName ? escHtml(task.pushToNextMonthRespondedByName) : 'Client'} said: <strong>${task.pushToNextMonthResponse==='push'?'push it to next month':'keep it as is'}</strong>${task.pushToNextMonthRespondedAt?' — '+new Date(task.pushToNextMonthRespondedAt).toLocaleDateString():''}.</div>
           <button class="secondary" style="margin-top:6px;" onclick="state.modal.task.pushToNextMonthAsked=false;state.modal.task.pushToNextMonthAskedAt=null;state.modal.task.pushToNextMonthResponse=null;state.modal.task.pushToNextMonthRespondedAt=null;render();">Clear</button>
         ` : task.pushToNextMonthAsked ? `
           <div class="small">Asked${task.pushToNextMonthAskedAt?' on '+new Date(task.pushToNextMonthAskedAt).toLocaleDateString():''} — no answer yet. If they use the portal, this shows there automatically; otherwise send the email below.</div>
@@ -16663,8 +16665,7 @@ function addClientTaskComment(taskId){
   if(!text) return;
   const task = state.tasks.find(t=>t.id===taskId);
   if(!task) return;
-  const client = state.clients.find(c=>c.id===state.currentClientId);
-  const author = (client ? client.name : "Client") + " (Client)";
+  const author = currentPortalUserName() + " (Client)";
   const discussion = [...(task.discussion||[]), { id:newId("comment"), author, authorPortalUserId: state.currentPortalUser ? state.currentPortalUser.id : "main", authorPortalName: currentPortalUserName(), text, date:new Date().toISOString() }];
   upsert("tasks", taskId, { discussion });
   render();
