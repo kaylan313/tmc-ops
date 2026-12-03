@@ -7189,13 +7189,13 @@ function prefillVendorTicketAccess(clientId){
   if(!(d.accessInstructions||"").trim() || d.accessInstructions===clientHomeAccess(d.clientId)) d.accessInstructions = clientHomeAccess(clientId);
   d.clientId = clientId;
 }
-const MISSING_HOME_ACCESS_MSG = "This client has no Home access information on file, so the vendor won't know how to get into the home.\n\nGet the home access information from the client and add it to their client profile (Details tab → 2. Home Onboarding → Home access) first, then submit this request.";
+const MISSING_HOME_ACCESS_MSG = "This client has no Home access information on file, so the vendor won't know how to get into the home.\n\nGet the home access information from the client and add it to their client profile (Profile tab → Home Onboarding → Home access) first, then submit this request.";
 // Jumps straight to the empty Home access box so the assistant can fill it in.
 function openClientHomeAccess(clientId){
   closeModal();
   state.activeTab = "clients";
   state.selectedClientId = clientId;
-  state.crmSubTab = "profileDetails";
+  state.crmSubTab = "profile";
   state.profileOpenSections = new Set(["home"]);
   render();
   setTimeout(()=>{ const el = document.getElementById("prof_homeAccess_"+clientId); if(el){ el.scrollIntoView({block:"center"}); el.focus(); } }, 0);
@@ -7223,7 +7223,7 @@ function renderNewVendorTicketModal(){
       </div>
       <div style="margin-top:8px;"><label class="small">What's needed?</label><input id="nvt_title" value="${escHtml(d.title||'')}" oninput="state.modal.draft.title=this.value" placeholder="e.g. Change light bulbs, assemble furniture, swap AC filter"></div>
       <div style="margin-top:8px;"><label class="small">Details (optional)</label><textarea id="nvt_description" oninput="state.modal.draft.description=this.value">${escHtml(d.description||'')}</textarea></div>
-      <div style="margin-top:8px;"><label class="small">How to get into the home (the vendor sees this — pulled from the client's Details tab, Home Onboarding → Home access; edit it down to just what he needs)</label>
+      <div style="margin-top:8px;"><label class="small">How to get into the home (the vendor sees this — pulled from the client's Profile tab, Home Onboarding → Home access; edit it down to just what he needs)</label>
         ${missingAccess ? `
         <div class="alert danger" style="margin-top:4px;">
           <strong>Home access info needed.</strong> This client's profile has nothing in the Home access box, so the vendor won't know how to get in. Get the home access information from the client and update their profile first, then submit this request.
@@ -8296,7 +8296,7 @@ function renderClientCRM(clientId){
   // was, even though Service Agreement itself has its own admin-only gate
   // inside renderClientProfile's "contract" body) — matches the original
   // single Profile tab's behavior before this split.
-  const subtabs = [["profileDetails","Details"],["profileNotes","Notes & Dates"],["tasks","Tasks"],["profileContract","Contract & Payment"]];
+  const subtabs = [["profile","Profile"],["tasks","Tasks"],["profileContract","Contract & Payment"]];
   if(state.role==="admin") subtabs.push(["membership","Membership"]);
   if(state.role==="admin" && client.id!==INTERNAL_CLIENT_ID) subtabs.push(["portal","Client Portal"]);
   subtabs.push(["emailTemplates","Email Templates"]);
@@ -8324,8 +8324,7 @@ function renderClientCRM(clientId){
     <div class="tabs">
       ${subtabs.map(([key,label])=>`<button class="${state.crmSubTab===key?'active':''}" onclick="state.crmSubTab='${key}';render();">${label}</button>`).join("")}
     </div>
-    ${state.crmSubTab==="profileDetails" ? renderClientProfile(client).details : ""}
-    ${state.crmSubTab==="profileNotes" ? renderClientProfile(client).notes : ""}
+    ${state.crmSubTab==="profile" ? renderClientProfile(client).profile : ""}
     ${state.crmSubTab==="profileContract" ? renderClientProfile(client).contract : ""}
     ${state.crmSubTab==="tasks" ? renderClientTasks(client) : ""}
     ${state.crmSubTab==="membership" && state.role==="admin" ? renderClientMembership(client) : ""}
@@ -8856,6 +8855,24 @@ function toggleProfileSection(key){
   else state.profileOpenSections.add(key);
   render();
 }
+const PROFILE_SECTION_LIST = [
+  ["visit","Client & Visit Details"],
+  ["home","Home Onboarding"],
+  ["business","Business Onboarding"],
+  ["vendors","Vendors & Recurring Services"],
+  ["homeInspection","Home Inspection Calendar"],
+  ["dates","Birthdays & Special Dates"],
+  ["info","Important Info & Logins"],
+  ["notes","Client Notes"],
+  ["referrals","Referrals"]
+];
+function toggleClientSectionVisibility(clientId, key){
+  const client = state.clients.find(c=>c.id===clientId);
+  if(!client) return;
+  const hidden = new Set(client.hiddenSections||[]);
+  if(hidden.has(key)) hidden.delete(key); else hidden.add(key);
+  updateClientField(clientId, "hiddenSections", Array.from(hidden));
+}
 function renderProfileSection(key, title, bodyHtml){
   const open = profileSectionOpen(key);
   return `
@@ -9131,30 +9148,36 @@ function renderClientProfile(client){
     }).join("") || `<div class="small">No notes yet.</div>`}
   `;
 
+  const hidden = key => (client.hiddenSections||[]).includes(key);
+  const customizeBody = `
+    <div class="small" style="margin-bottom:8px;">Uncheck anything that doesn't apply to this client — it disappears from the list below. Nothing is deleted, just hidden, and you can turn it back on anytime.</div>
+    <div style="display:flex;flex-wrap:wrap;gap:8px 20px;">
+      ${PROFILE_SECTION_LIST.filter(([key])=>(key!=="home"||showHome)&&(key!=="business"||showBusiness)).map(([key,label])=>`
+        <label class="small" style="display:flex;align-items:center;gap:6px;"><input type="checkbox" ${hidden(key)?'':'checked'} onchange="toggleClientSectionVisibility('${client.id}','${key}')"> ${label}</label>
+      `).join("")}
+    </div>
+  `;
+  // Single merged "Profile" tab — Details + Notes & Dates used to be two
+  // separate tabs with no clear line between them; now it's one accordion,
+  // plus a manual per-client toggle so sections that don't apply (e.g.
+  // Vendors/Home Inspection for a software-only client) can be hidden.
   return {
-    // "Details" — the operational household/business picture: who they are,
-    // their space, their recurring services. The natural first stop, so the
-    // onboarding checklist (overall intake progress) lives here too.
-    details: `
+    profile: `
       ${renderClientAssignedAssistantsCard(client)}
       ${renderClientOnboardingChecklist(client)}
-      ${renderProfileSection("visit", "1. Client & Visit Details", visitBody)}
-      ${showHome ? renderProfileSection("home", "2. Home Onboarding", homeBody) : ""}
-      ${showBusiness ? renderProfileSection("business", "3. Business Onboarding", businessBody) : ""}
-      ${renderProfileSection("vendors", "4. Vendors & Recurring Services", vendorsBody)}
-      ${renderProfileSection("homeInspection", "5. Home Inspection Calendar", homeInspectionBody)}
+      ${state.role==="admin" ? renderProfileSection("sectionSettings", "Customize sections for this client", customizeBody) : ""}
+      ${hidden("visit") ? "" : renderProfileSection("visit", "1. Client & Visit Details", visitBody)}
+      ${!showHome||hidden("home") ? "" : renderProfileSection("home", "2. Home Onboarding", homeBody)}
+      ${!showBusiness||hidden("business") ? "" : renderProfileSection("business", "3. Business Onboarding", businessBody)}
+      ${hidden("vendors") ? "" : renderProfileSection("vendors", "4. Vendors & Recurring Services", vendorsBody)}
+      ${hidden("homeInspection") ? "" : renderProfileSection("homeInspection", "5. Home Inspection Calendar", homeInspectionBody)}
+      ${hidden("dates") ? "" : renderProfileSection("dates", "6. Birthdays & Special Dates", datesBody)}
+      ${hidden("info") ? "" : renderProfileSection("info", "7. Important Info & Logins", infoBody)}
+      ${hidden("notes") ? "" : renderProfileSection("notes", "8. Client Notes", notesBody)}
+      ${hidden("referrals") ? "" : renderProfileSection("referrals", "9. Referrals", referralsBody)}
     `,
-    // "Notes & Dates" — the reference/relationship cluster: things you'd
-    // look up or jot down about this client, not things you fill in once
-    // during onboarding and rarely touch again.
-    notes: `
-      ${renderProfileSection("dates", "1. Birthdays & Special Dates", datesBody)}
-      ${renderProfileSection("info", "2. Important Info & Logins", infoBody)}
-      ${renderProfileSection("notes", "3. Client Notes", notesBody)}
-      ${renderProfileSection("referrals", "4. Referrals", referralsBody)}
-    `,
-    // "Contract & Payment" — legal/billing, kept separate from household
-    // trivia above; already admin-only for the contract half.
+    // "Contract & Payment" — legal/billing, kept separate from the profile
+    // accordion above; already admin-only for the contract half.
     contract: `
       ${state.role==="admin" ? renderProfileSection("contract", "1. Service Agreement", renderContractSectionBody(client)) : ""}
       ${renderProfileSection("payment", "2. Payment Setup", renderPaymentSectionBody(client))}
@@ -15050,7 +15073,7 @@ function saveClient(existingId){
   if(!existingId){
     state.activeTab = "clients";
     state.selectedClientId = id;
-    state.crmSubTab = "profileDetails";
+    state.crmSubTab = "profile";
     state.profileOpenSections = new Set(["visit"]);
   }
   render();
