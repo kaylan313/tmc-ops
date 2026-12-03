@@ -300,7 +300,7 @@ ${hidden}
   async function clientNames(db) {
     const snap = await db.collection("clients").get();
     const out = {};
-    snap.forEach((d) => { const c = d.data(); out[d.id] = { name: c.name || "Client", status: c.clientStatus || "active", addOns: c.addOns || [] }; });
+    snap.forEach((d) => { const c = d.data(); out[d.id] = { name: c.name || "Client", status: c.clientStatus || "active" }; });
     return out;
   }
   async function myTaskRef(db, ctx, taskId) {
@@ -327,24 +327,6 @@ ${hidden}
       recent_comments: (t.discussion || []).slice(-10).map((c) => ({ author: c.author || "", text: clip(c.text || "", 1000), date: c.date || "" })),
       completed_at: t.completedAt || null,
     };
-  }
-  function myBuilds(clients, assistantId) {
-    const out = [];
-    Object.entries(clients).forEach(([clientId, c]) => {
-      c.addOns.forEach((a) => {
-        if (a.buildAssistantId !== assistantId) return;
-        const start = YMD_RE.test(String(a.buildStartDate || "").slice(0, 10)) ? String(a.buildStartDate).slice(0, 10) : null;
-        out.push({
-          client_id: clientId, client: c.name, build_id: a.id, build: a.label || "Build", status: a.status || "",
-          day_one: start,
-          todos: (a.buildTodos || []).map((t) => ({
-            todo_id: t.id, phase: t.phase || "", text: t.text || "", done: !!t.done,
-            due: start && t.dueDayOffset != null && !isNaN(Number(t.dueDayOffset)) ? addDaysYMD(start, Number(t.dueDayOffset)) : null,
-          })),
-        });
-      });
-    });
-    return out;
   }
   // Goals: the Dev Director's Goals page (settings/access.devGoals for its
   // own year, devGoalYears[year] for others) — same storage the app uses.
@@ -493,7 +475,7 @@ ${hidden}
       description: "Create a new Task Board task, assigned to ME only. Omit client_id for an internal (non-client) TMC task.",
       inputSchema: { type: "object", properties: {
         title: str("The task title."),
-        client_id: str("An existing active client's id (see list_my_builds, or ask me for it). Omit for an internal TMC task."),
+        client_id: str("An existing active client's id (ask me for it). Omit for an internal TMC task."),
         category: { type: "string", enum: ["Home", "Business"], description: "Defaults to Business." },
         description: str("Optional description."),
         due_date: str("YYYY-MM-DD, optional."),
@@ -537,53 +519,8 @@ ${hidden}
       },
     },
     {
-      name: "list_my_builds",
-      description: "List builds assigned to me, with each to-do, its phase, done state and due date (from the build's Day 1). No financial details are included.",
-      inputSchema: { type: "object", properties: {}, additionalProperties: false },
-      annotations: { title: "List my builds", readOnlyHint: true },
-      async run(db, ctx) {
-        const builds = myBuilds(await clientNames(db), ctx.assistant.id);
-        return { count: builds.length, builds };
-      },
-    },
-    {
-      name: "set_build_todo",
-      description: "Check or uncheck a to-do on one of MY builds.",
-      inputSchema: { type: "object", properties: {
-        client_id: str("client_id from list_my_builds."),
-        build_id: str("build_id from list_my_builds."),
-        todo_id: str("todo_id from list_my_builds."),
-        done: { type: "boolean" },
-      }, required: ["client_id", "build_id", "todo_id", "done"], additionalProperties: false },
-      annotations: { title: "Check off my build to-do", readOnlyHint: false, destructiveHint: false },
-      async run(db, ctx, a) {
-        if (!a.client_id || typeof a.client_id !== "string") throw new ToolError("client_id is required.");
-        const ref = db.collection("clients").doc(a.client_id);
-        const out = await db.runTransaction(async (tx) => {
-          const snap = await tx.get(ref);
-          if (!snap.exists) throw new ToolError("No build with those ids is assigned to you.");
-          const c = snap.data();
-          let found = null;
-          const addOns = (c.addOns || []).map((addOn) => {
-            if (addOn.id !== a.build_id || addOn.buildAssistantId !== ctx.assistant.id) return addOn;
-            const todos = (addOn.buildTodos || []).map((t) => {
-              if (t.id !== a.todo_id) return t;
-              found = { build: addOn.label || "Build", todo: t.text || "" };
-              return { ...t, done: !!a.done, doneAt: a.done ? new Date(now()).toISOString() : "" };
-            });
-            return { ...addOn, buildTodos: todos };
-          });
-          if (!found) throw new ToolError("No build to-do with those ids is assigned to you.");
-          tx.update(ref, { addOns });
-          return { client: c.name || "Client", ...found };
-        });
-        await logChange(db, ctx.assistant.id, "set_build_todo", `${out.client} — ${out.build}: ${a.done ? "checked" : "unchecked"} "${out.todo}"`);
-        return { ok: true, ...out, done: !!a.done };
-      },
-    },
-    {
       name: "list_my_deadlines",
-      description: "My open deadlines (build to-dos and task due dates), overdue first, then upcoming.",
+      description: "My open deadlines (task due dates), overdue first, then upcoming.",
       inputSchema: { type: "object", properties: {
         days_ahead: { type: "integer", minimum: 1, maximum: 366, description: "How many days ahead to include (default 30)." },
       }, additionalProperties: false },
@@ -601,10 +538,6 @@ ${hidden}
           if (c && c.status !== "active") return;
           items.push({ kind: "task", due, overdue: due < today, title: t.title || "", client: c ? c.name : "", task_id: d.id, status: t.status });
         });
-        myBuilds(clients, ctx.assistant.id).forEach((b) => b.todos.forEach((t) => {
-          if (t.done || !t.due || t.due > until) return;
-          items.push({ kind: "build", due: t.due, overdue: t.due < today, title: t.text, client: b.client, build: b.build, phase: t.phase });
-        }));
         items.sort((x, y) => (x.due < y.due ? -1 : x.due > y.due ? 1 : 0));
         return { today, through: until, count: items.length, deadlines: items };
       },

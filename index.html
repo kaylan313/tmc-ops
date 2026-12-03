@@ -495,29 +495,6 @@ const PACKAGE_TIERS = [
 ];
 const OVERAGE_RATE = 50; // $/hr beyond the package
 
-// Business Systems & Software add-ons (Sept 2026 pricing doc) — a separate
-// project/flat-fee tracking system from the hourly PACKAGE_TIERS above.
-// Offered to existing recurring/hourly-package clients as add-ons, not sold
-// standalone. flatFee is null for the two "custom quoted, from $X" tiers —
-// noteDefault carries the "from $X" figure as a starting point, but the
-// actual fee is always entered per-client since those are individually quoted.
-const ADDON_CATALOG = [
-  { key:"sop_standard", category:"SOP", label:"Standard SOP", flatFee:450, maintenance:0, note:"Single process, single system" },
-  { key:"sop_complex", category:"SOP", label:"Complex SOP", flatFee:750, maintenance:0, note:"Multi-step, cross-system, incl. research/interviews" },
-  { key:"build_custom", category:"Software Build", label:"Custom Build", flatFee:0, maintenance:0, note:"Every build is different — enter the quoted flat fee and any monthly maintenance after selecting." },
-  { key:"website_build", category:"Software Build", label:"Website Build", flatFee:0, maintenance:0, note:"New website — enter the quoted flat fee and any monthly maintenance after selecting." },
-  { key:"website_refresh", category:"Software Build", label:"Website Refresh", flatFee:0, maintenance:0, note:"Refresh/redesign of an existing website — enter the quoted flat fee and any monthly maintenance after selecting." },
-  { key:"ai_quick", category:"AI Integration", label:"Quick Automation", flatFee:650, maintenance:100, note:"Single automated workflow" },
-  { key:"ai_workflow", category:"AI Integration", label:"AI Workflow Build", flatFee:2200, maintenance:200, note:"Multi-step automation, AI decision-making, 3–5 systems" },
-  { key:"ai_custom", category:"AI Integration", label:"Custom AI System", flatFee:null, noteDefault:4500, maintenance:350, note:"Full AI agent/integration across multiple platforms — from $4,500, custom quoted" },
-  { key:"product_simple_license", category:"Productized Software", label:"Simple — License Only", flatFee:1500, maintenance:0, note:"Full source code + setup docs, no support" },
-  { key:"product_simple_custom", category:"Productized Software", label:"Simple — Customize-For-You", flatFee:2700, maintenance:0, note:"License $1,500 + customization $1,200" },
-  { key:"product_mid_license", category:"Productized Software", label:"Mid — License Only", flatFee:3000, maintenance:0, note:"Full source code + setup docs, no support" },
-  { key:"product_mid_custom", category:"Productized Software", label:"Mid — Customize-For-You", flatFee:5500, maintenance:0, note:"License $3,000 + customization $2,500" },
-  { key:"product_complex_license", category:"Productized Software", label:"Complex — License Only", flatFee:5500, maintenance:0, note:"Full source code + setup docs, no support" },
-  { key:"product_complex_custom", category:"Productized Software", label:"Complex — Customize-For-You", flatFee:9500, maintenance:0, note:"License $5,500 + customization $4,000" }
-];
-const ADDON_STATUSES = ["Proposed","Active","Completed","Cancelled"];
 
 // Lead Organizer — prospects to follow up with, plus paused clients to
 // re-engage. A separate top-level collection (not nested under a client)
@@ -853,31 +830,7 @@ function seedPreviewData(){
   const c3 = { id:"client_preview_3", name:"Sample Business LLC", packageHours:30, packagePrice:1350, cycleType:"monthly",
     renewalDate: new Date(now - 5*24*3600000).toISOString().slice(0,10), assistantIds:["asst_4","asst_5"], email:"ops@example.com",
     portalCode:"preview-client3", termType:"12month", clientStatus:"active", createdAt: hoursAgo(24*200), notes:[],
-    profile:{ serviceType:"business", phone:"555-444-5555", officeAddress:"100 Fake Ave, Baton Rouge, LA" },
-    // A fake assigned build so the Builds tab isn't empty in preview.
-    addOns:[{ id:"addon_preview_1", label:"Website Build", status:"Active", flatFee:3000, buildAssistantId:"asst_3", buildAssistantPercent:30,
-      monthlyMaintenance:150, maintenanceActive:true, maintenanceAssistantId:"asst_3", maintenanceAssistantPercent:30,
-      maintenanceStartDate: new Date(now - 33*24*3600000).toISOString().slice(0,10),
-      maintenancePayments:[
-        { id:"maintpay_preview_1", month: (d=>d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0"))(new Date(new Date(now).getFullYear(), new Date(now).getMonth()-1, 1)), amount:150, paid:true, paidDate: new Date(now - 3*24*3600000).toISOString().slice(0,10) },
-        { id:"maintpay_preview_2", month: (d=>d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0"))(new Date(now)), amount:150, paid:false, paidDate:"" }
-      ],
-      buildStartDate: new Date(now - 10*24*3600000).toISOString().slice(0,10),
-      payments:[
-        { id:"pay_preview_1", label:"50% Deposit", amount:1500, paid:true, paidDate: new Date(now - 10*24*3600000).toISOString().slice(0,10) },
-        { id:"pay_preview_2", label:"25% Progress Payment", amount:750, paid:false, paidDate:"" },
-        { id:"pay_preview_3", label:"25% Final Payment", amount:750, paid:false, paidDate:"" },
-        // Phase 2 — shows the multi-phase schedule in preview.
-        { id:"pay_preview_4", phaseId:"phase_preview_2", label:"50% Deposit", amount:1000, dueDayOffset:0, dueDate: new Date(now - 1*24*3600000).toISOString().slice(0,10), paid:false, paidDate:"" },
-        { id:"pay_preview_5", phaseId:"phase_preview_2", label:"25% Progress Payment", amount:500, dueDayOffset:14, dueDate: new Date(now + 13*24*3600000).toISOString().slice(0,10), paid:false, paidDate:"" },
-        { id:"pay_preview_6", phaseId:"phase_preview_2", label:"25% Final Payment", amount:500, dueDayOffset:29, dueDate: new Date(now + 28*24*3600000).toISOString().slice(0,10), paid:false, paidDate:"" }
-      ],
-      phases:[ { id:"phase_1", name:"Phase 1" }, { id:"phase_preview_2", name:"Phase 2", fee:2000, startDate: new Date(now - 1*24*3600000).toISOString().slice(0,10) } ],
-      buildTodos:[
-        { id:"todo_preview_1", phase:"Setup", text:"Review intake details (brand, colors, fonts, logo, content)", dueDayOffset:3, done:true, doneAt: hoursAgo(24*7) },
-        { id:"todo_preview_2", phase:"Build", text:"Build out all pages/features", dueDayOffset:10, done:false, doneAt:"" },
-        { id:"todo_preview_3", phase:"Handoff", text:"Submit all deliverables, confirm launch-ready", dueDayOffset:28, done:false, doneAt:"" }
-      ] }] };
+    profile:{ serviceType:"business", phone:"555-444-5555", officeAddress:"100 Fake Ave, Baton Rouge, LA" } };
   const tasks = [...base.tasks,
     { id:"task_preview_1", title:"Organize pantry", clientId:c2.id, status:"In progress", category:"Home", assignees:["asst_2"], subtasks:[], discussion:[], description:"Sort, label, and restock the pantry.", createdAt: hoursAgo(72) },
     { id:"task_preview_2", title:"Book anniversary dinner", clientId:c2.id, status:"Done", category:"Home", assignees:["asst_2"], subtasks:[], discussion:[], description:"Reserved a table for two.", completedAt: hoursAgo(40) },
@@ -1996,8 +1949,8 @@ function cleanupOldCompletedTasks(){
   // all receipts from errand-type tasks) that the app loads into memory
   // on every session and rescans on every render, well past what's needed
   // for anything still actively used (reports only ever look at the
-  // current week/period; payroll and build/maintenance pay history live
-  // on the client record, not on the task itself).
+  // current week/period; payroll history lives on the client record, not
+  // on the task itself).
   const cutoff = Date.now() - 30*24*3600000;
   state.tasks.forEach(t=>{
     if(t.status!=="Done" || !t.completedAt) return;
@@ -2554,74 +2507,6 @@ function copyPilotCheckInMessage(clientId, btnEl){
     setTimeout(()=>{ btnEl.textContent = orig; }, 1500);
   }).catch(()=>{ alert("Couldn't copy to clipboard — your browser may be blocking it."); });
 }
-// ---- 8d-2. Build/add-on payment-due email ----
-// One of these exists per payment milestone on a client's Software Build &
-// Add-Ons section (e.g. 50% deposit, 25% progress, 25% final) — Heidi uses
-// this to give the client a heads-up before/as each milestone comes due,
-// same idea as the renewal/pilot emails above but scoped to one payment.
-function buildAddOnPaymentEmail(client, addOn, payment){
-  const firstName = (client.name||"").split(" ")[0] || client.name;
-  const dueStr = payment.dueDate ? parseYMD(payment.dueDate).toLocaleDateString() : "soon";
-  const body = "Hi " + firstName + ",\n\n"
-    + "Just a quick note that your " + payment.label + " of $" + (payment.amount||0).toFixed(2) + " for " + addOn.label + " is due " + dueStr + ".\n\n"
-    + "We'll go ahead and process this against the payment method we have on file unless we hear otherwise from you — just reply here if you have any questions.\n\n"
-    + "Thanks so much!\n\n"
-    + "Warmly,\nThe Modern Concierge Team";
-  return { subject: addOn.label + " — " + payment.label + " Due — " + client.name, body };
-}
-// Tracked against the specific due date it was sent for, not a plain
-// boolean — if that payment's due date ever gets pushed back, the flag goes
-// stale and the reminder naturally reappears instead of staying silently
-// cleared forever (same pattern as the renewal/period-recap trackers above).
-function markAddOnPaymentEmailSent(clientId, addOnId, paymentId, dueDate){
-  const client = state.clients.find(c=>c.id===clientId);
-  if(!client) return;
-  const addOns = (client.addOns||[]).map(a=>{
-    if(a.id!==addOnId) return a;
-    const payments = (a.payments||[]).map(p=> p.id===paymentId ? { ...p, paymentEmailSentForDueDate: dueDate } : p);
-    return { ...a, payments };
-  });
-  upsert("clients", clientId, { addOns });
-}
-function emailAddOnPayment(clientId, addOnId, paymentId){
-  const client = state.clients.find(c=>c.id===clientId);
-  if(!client) return;
-  if(!client.email){ alert(client.name + " doesn't have an email on file yet — add one on their Membership tab first."); return; }
-  const addOn = (client.addOns||[]).find(a=>a.id===addOnId);
-  const payment = addOn && (addOn.payments||[]).find(p=>p.id===paymentId);
-  if(!addOn || !payment) return;
-  const { subject, body } = buildAddOnPaymentEmail(client, addOn, payment);
-  window.location.href = "mailto:" + client.email + "?subject=" + encodeURIComponent(subject) + "&body=" + encodeURIComponent(body);
-  markAddOnPaymentEmailSent(clientId, addOnId, paymentId, payment.dueDate);
-}
-function copyAddOnPaymentMessage(clientId, addOnId, paymentId, btnEl){
-  const client = state.clients.find(c=>c.id===clientId);
-  if(!client) return;
-  const addOn = (client.addOns||[]).find(a=>a.id===addOnId);
-  const payment = addOn && (addOn.payments||[]).find(p=>p.id===paymentId);
-  if(!addOn || !payment) return;
-  const { body } = buildAddOnPaymentEmail(client, addOn, payment);
-  navigator.clipboard.writeText(body).then(()=>{
-    markAddOnPaymentEmailSent(clientId, addOnId, paymentId, payment.dueDate);
-    if(!btnEl) return;
-    const orig = btnEl.textContent;
-    btnEl.textContent = "Copied ✓";
-    setTimeout(()=>{ btnEl.textContent = orig; }, 1500);
-  }).catch(()=>{ alert("Couldn't copy to clipboard — your browser may be blocking it."); });
-}
-// All unpaid payment milestones across every add-on this client has, oldest
-// due date first — shown in the Email Templates tab regardless of how soon
-// they're due (unlike emailsNeededList's Dashboard nudge, which only
-// surfaces ones due soon) so Heidi can get ahead of one early if she wants.
-function clientAddOnPaymentRows(client){
-  const rows = [];
-  (client.addOns||[]).forEach(addOn=>{
-    (addOn.payments||[]).forEach(payment=>{
-      if(!payment.paid) rows.push({ addOn, payment });
-    });
-  });
-  return rows.sort((a,b)=> (a.payment.dueDate||'9999') < (b.payment.dueDate||'9999') ? -1 : 1);
-}
 // ---- 8d-3. Client task emails: review requests, push-to-next-month asks ----
 // Not every client uses the portal — these give whoever's asking a one-click
 // email/copy option alongside the portal's own Approve/Push buttons below,
@@ -2749,19 +2634,15 @@ function downloadCsv(filename, rows){
 }
 function exportPayrollCsv(){
   const period = payrollFilterPeriod();
-  // Build and maintenance pay get their own columns (same as the Payroll
-  // table's separate lines) so each paycheck component is clear.
-  const rows = [["Assistant","Pay type","Hours worked","Rate","Hourly/flat pay","Build pay","Maintenance pay","Total owed","Status","Payroll period"]];
+  const rows = [["Assistant","Pay type","Hours worked","Rate","Hourly/flat pay","Total owed","Status","Payroll period"]];
   state.settings.assistants.forEach(a=>{
     const entries = state.timeEntries.filter(e=>e.assistantId===a.id);
     const hrs = hoursInPeriod(entries, period);
     const basePay = payrollAmountForAssistant(a,hrs);
-    const buildPay = buildPayForAssistantInPeriod(a.id, period);
-    const maintPay = maintenancePayForAssistantInPeriod(a.id, period);
     rows.push([
       a.name + (a.active===false ? " (former)" : ""),
       a.payType==="flat" ? "Flat rate" : "Hourly",
-      hrs.toFixed(2), payrollRateLabel(a), basePay.toFixed(2), buildPay.toFixed(2), maintPay.toFixed(2), (basePay+buildPay+maintPay).toFixed(2),
+      hrs.toFixed(2), payrollRateLabel(a), basePay.toFixed(2), basePay.toFixed(2),
       a.active===false ? "former employee" : "active",
       formatPeriodRange(period)
     ]);
@@ -2919,44 +2800,6 @@ function setAssistantBonus(assistantId, period, amount){
   if(amount>0) bonuses.push({ id:newId("bonus"), periodStart:key, amount });
   updateAssistantField(assistantId, "bonuses", bonuses);
 }
-// Build pay and maintenance/stipend pay used to only ever show up in the
-// admin payroll table (buildPayForAssistantInPeriod/maintenancePayFor...
-// totals), never in the assistant's OWN emailed/viewed report — so Hannah
-// had no way to tell how much of her pay was hourly versus build work.
-// Itemized (not just a total) so each client/build shows as its own line,
-// same idea as Hours By Client.
-function buildPayItemsForAssistant(assistantId, period){
-  const items = [];
-  state.clients.forEach(client=>{
-    (client.addOns||[]).forEach(a=>{
-      if(a.buildAssistantId!==assistantId) return;
-      (a.payments||[]).forEach(p=>{
-        if(!p.paid || !p.paidDate) return;
-        const paidAt = new Date(p.paidDate);
-        if(paidAt < period.start || paidAt >= period.end) return;
-        const cut = buildAssistantCut(a, p);
-        if(cut>0) items.push({ client: client.name||"Client", label: (a.label||a.category||"Build") + " — " + (p.label||"payment"), amount: cut });
-      });
-    });
-  });
-  return items;
-}
-function maintenancePayItemsForAssistant(assistantId, period){
-  const items = [];
-  state.clients.forEach(client=>{
-    (client.addOns||[]).forEach(a=>{
-      if(a.maintenanceAssistantId!==assistantId) return;
-      (a.maintenancePayments||[]).forEach(p=>{
-        if(!p.paid || !p.paidDate) return;
-        const paidAt = new Date(p.paidDate);
-        if(paidAt < period.start || paidAt >= period.end) return;
-        const cut = maintenanceAssistantCut(a, p);
-        if(cut>0) items.push({ client: client.name||"Client", label: a.noChargeMaintenanceStipend ? "Stipend" : "Maintenance", amount: cut });
-      });
-    });
-  });
-  return items;
-}
 function buildPayrollReport(assistant, period){
   const entries = state.timeEntries.filter(e=>e.assistantId===assistant.id);
   const inPeriod = entries.filter(e => new Date(e.clockIn) >= period.start && new Date(e.clockIn) < period.end);
@@ -2969,12 +2812,8 @@ function buildPayrollReport(assistant, period){
   const byClient = Object.entries(byClientMap).map(([name,hours])=>({name,hours})).sort((a,b)=>b.hours-a.hours);
   const rate = assistant.hourlyRate || 0;
   const bonus = assistantBonusAmount(assistant, period);
-  const buildItems = buildPayItemsForAssistant(assistant.id, period);
-  const maintenanceItems = maintenancePayItemsForAssistant(assistant.id, period);
-  const buildPay = Math.round(buildItems.reduce((s,i)=>s+i.amount,0)*100)/100;
-  const maintenancePay = Math.round(maintenanceItems.reduce((s,i)=>s+i.amount,0)*100)/100;
-  return { assistant, period, totalHours, byClient, rate, bonus, buildItems, maintenanceItems, buildPay, maintenancePay,
-    amountOwed: payrollAmountForAssistant(assistant, totalHours) + bonus + buildPay + maintenancePay };
+  return { assistant, period, totalHours, byClient, rate, bonus,
+    amountOwed: payrollAmountForAssistant(assistant, totalHours) + bonus };
 }
 function payrollReportHtml(report){
   const { assistant, period, byClient } = report;
@@ -3047,20 +2886,6 @@ function payrollReportHtml(report){
       <div class="section-label">Hours By Client</div>
       ${byClient.length ? byClient.map(item).join("") : `<div class="item-body" style="margin-bottom:16px;">No hours logged this period.</div>`}
 
-      ${(report.buildItems.length || report.maintenanceItems.length) ? `
-      <div class="section-label">Build &amp; Maintenance Pay</div>
-      ${report.buildItems.map(i=>`
-      <div class="item">
-        <div class="item-label">${escHtml(i.client.toUpperCase())}</div>
-        <div class="item-body">${escHtml(i.label)} — $${i.amount.toFixed(2)}</div>
-      </div>`).join("")}
-      ${report.maintenanceItems.map(i=>`
-      <div class="item">
-        <div class="item-label">${escHtml(i.client.toUpperCase())}</div>
-        <div class="item-body">${escHtml(i.label)} — $${i.amount.toFixed(2)}</div>
-      </div>`).join("")}
-      ` : ""}
-
       ${report.bonus>0 ? `
       <div class="item" style="border-left-color:var(--rose-dark);">
         <div class="item-label" style="color:var(--rose-dark);">🎁 BONUS</div>
@@ -3078,7 +2903,7 @@ function payrollReportHtml(report){
           <div class="hours-stat"><div class="num">$${report.amountOwed.toFixed(2)}</div><div class="label">TOTAL PAY</div></div>
         </div>
       </div>
-      ${(report.buildPay>0 || report.maintenancePay>0 || report.bonus>0) ? `<div class="item-hours" style="margin-top:10px;">Includes${report.buildPay>0?` $${report.buildPay.toFixed(2)} build pay`:''}${report.maintenancePay>0?`${report.buildPay>0?',':''} $${report.maintenancePay.toFixed(2)} maintenance/stipend pay`:''}${report.bonus>0?`${(report.buildPay>0||report.maintenancePay>0)?' and':''} $${report.bonus.toFixed(2)} bonus`:''}, on top of hourly pay.</div>` : ""}
+      ${report.bonus>0 ? `<div class="item-hours" style="margin-top:10px;">Includes $${report.bonus.toFixed(2)} bonus, on top of hourly pay.</div>` : ""}
     </div>
     <div class="closing">
       <p>Questions about your hours or pay this period, just ask.</p>
@@ -3103,16 +2928,8 @@ function payrollReportPlainText(report){
   lines.push("HOURS BY CLIENT:");
   lines.push(...(byClient.length ? byClient.map(c=>"- "+c.name+": "+formatHoursMinutes(c.hours)) : ["(no hours logged this period)"]));
   lines.push("");
-  if(report.buildItems.length || report.maintenanceItems.length){
-    lines.push("BUILD & MAINTENANCE PAY:");
-    lines.push(...report.buildItems.map(i=>"- "+i.client+" — "+i.label+": $"+i.amount.toFixed(2)));
-    lines.push(...report.maintenanceItems.map(i=>"- "+i.client+" — "+i.label+": $"+i.amount.toFixed(2)));
-    lines.push("");
-  }
   lines.push("HOURS WORKED: " + formatHoursMinutes(report.totalHours));
   lines.push("HOURLY RATE: $" + report.rate.toFixed(2));
-  if(report.buildPay>0) lines.push("BUILD PAY: $" + report.buildPay.toFixed(2));
-  if(report.maintenancePay>0) lines.push("MAINTENANCE/STIPEND PAY: $" + report.maintenancePay.toFixed(2));
   if(report.bonus>0) lines.push("BONUS: $" + report.bonus.toFixed(2));
   lines.push("TOTAL PAY: $" + report.amountOwed.toFixed(2));
   lines.push("");
@@ -3672,18 +3489,6 @@ function emailsNeededList(){
         }
       }
     }
-    (client.addOns||[]).forEach(addOn=>{
-      (addOn.payments||[]).forEach(payment=>{
-        if(payment.paid || !payment.dueDate) return;
-        const due = parseYMD(payment.dueDate);
-        const daysToDue = daysUntil(due, now);
-        const sent = payment.paymentEmailSentForDueDate === payment.dueDate;
-        if(!sent && daysToDue<=3){
-          items.push({ client, type:"addOnPayment:"+addOn.id+":"+payment.id, label:"Send payment due email",
-            detail: addOn.label+" — "+payment.label+" — $"+(payment.amount||0).toFixed(0)+" "+(daysToDue<0?"overdue, was due ":"due ")+due.toLocaleDateString(), urgent: daysToDue<0, days: daysToDue });
-        }
-      });
-    });
   });
   return items.sort((a,b)=>a.days-b.days);
 }
@@ -4298,11 +4103,6 @@ function dismissEmailNeeded(clientId, type){
     if(period) markPeriodRecapSent(clientId, period);
   } else if(type==="pilotCheckIn"){
     markPilotCheckInSent(clientId, client.termStartDate);
-  } else if(type.startsWith("addOnPayment:")){
-    const [, addOnId, paymentId] = type.split(":");
-    const addOn = (client.addOns||[]).find(a=>a.id===addOnId);
-    const payment = addOn && (addOn.payments||[]).find(p=>p.id===paymentId);
-    if(payment) markAddOnPaymentEmailSent(clientId, addOnId, paymentId, payment.dueDate);
   } else {
     markRenewalEmailSent(clientId, client.termType);
   }
@@ -4427,7 +4227,6 @@ function currentPortalUserName(){
 const PORTAL_SECTIONS = [
   ["links","Your links (e.g. Estate Manager)"],
   ["orientation","Schedule Home Orientation"],
-  ["buildProgress","Software build progress"],
   ["requests","Request help with something"],
   ["checkIn","Schedule a check-in with Kaylan"],
   ["assistant","Your assistant (name, email, phone)"],
@@ -5295,37 +5094,6 @@ function renderDocsLeadColumn(assistant, d){
       </div>`;
     }).join("")}
   `);
-  if(d.paymentsReady.length && canViewSoftware()) sections.push(`
-    <div class="small" style="font-weight:600;margin:10px 0 4px;">Payments ready to process</div>
-    ${d.paymentsReady.map(({client,addOn,payment})=>{
-      const todayStr = new Date().toISOString().slice(0,10);
-      const overdue = payment.dueDate && payment.dueDate<todayStr;
-      return `
-      <div class="list-item" style="cursor:pointer;" onclick="viewClientSoftwareBuild('${client.id}')">
-        <div>
-          <strong>${client.name}</strong> — ${addOn.category||'Add-On'}: ${phaseName(addOn,payment) ? escHtml(phaseName(addOn,payment))+' · ' : ''}${payment.label}
-          <div class="small" style="color:var(--rose-dark);">Separate from ${client.name}'s membership billing — charge it on its own.</div>
-          <div class="small">${payment.dueDate ? (overdue?'overdue, was due ':'due ')+parseYMD(payment.dueDate).toLocaleDateString() : (payment.readyMarkedAt?'flagged '+parseYMD(payment.readyMarkedAt).toLocaleDateString():'')}</div>
-        </div>
-        <strong>$${(payment.amount||0).toFixed(0)}</strong>
-      </div>`;
-    }).join("")}
-  `);
-  if(d.maintenanceFeesDue.length && canViewSoftware()) sections.push(`
-    <div class="small" style="font-weight:600;margin:10px 0 4px;">Maintenance fees due</div>
-    ${d.maintenanceFeesDue.map(({client,addOn,key,overdue,notYetLogged})=>`
-      <div class="list-item" style="cursor:pointer;" onclick="viewClientSoftwareBuild('${client.id}')">
-        <div>
-          <strong>${client.name}</strong> — ${addOn.label||addOn.category||'Build'}
-          <div class="small" style="color:var(--rose-dark);">Separate from ${client.name}'s membership billing — charge it on its own.</div>
-          <div class="small" ${overdue?'style="color:var(--danger);font-weight:600;"':''}>${formatMaintenanceKey(key)}${overdue?' — overdue, still unpaid':' — unpaid'}</div>
-        </div>
-        <div style="display:flex;align-items:center;gap:8px;">
-          <strong>$${(addOn.monthlyMaintenance||0).toFixed(0)}</strong>
-          <button class="secondary" onclick="event.stopPropagation();markMaintenanceFeePaid('${client.id}','${addOn.id}','${key}')">Mark paid</button>
-        </div>
-      </div>`).join("")}
-  `);
   if(d.contractsReady.length) sections.push(`
     <div class="small" style="font-weight:600;margin:10px 0 4px;">Contracts ready to download</div>
     ${d.contractsReady.map(c=>`
@@ -5560,9 +5328,8 @@ function renderAdminDashboard(){
   // (she talks to the client first) — Heidi only sends the paperwork/billing
   // emails that follow once that's settled, never the check-in itself.
   const renewalCheckInEmails = emailsNeeded.filter(e=>e.type==="pilotCheckIn" || e.type==="renewal");
-  const docsEmailsNeeded = emailsNeeded.filter(e=>e.type==="period" || e.type.startsWith("addOnPayment:"));
+  const docsEmailsNeeded = emailsNeeded.filter(e=>e.type==="period");
   const contractsReady = contractsReadyToDownload();
-  const paymentsReady = paymentsReadyToProcess();
   const unackedAssignments = unacknowledgedAssignments();
   const clientCheckIns = openTouchpoints(false);
   const opsLead = state.settings.assistants.find(a=>a.isOpsLead && a.active!==false);
@@ -5656,7 +5423,7 @@ function renderAdminDashboard(){
 
     <div class="row">
       ${renderOpsLeadColumn(opsLead, { unackedAssignments, clientCheckIns:clientCheckInsForOps, renewalCheckInEmails:renewalCheckInEmailsForOps, pending:pendingForOps, notStartedClients:notStartedClientsForOps, atRiskClients:atRiskClientsForOps, awaitingClient:awaitingClientForOps, paused:pausedForOps, overdue, pastDue })}
-      ${renderDocsLeadColumn(docsLead, { unackedAssignments, renewalActivity: renewalTouchpointActivity(), renewalHandoffs: renewalHandoffsOpen(), paymentsReady, maintenanceFeesDue: maintenanceFeesDue(), contractsReady, emailsNeeded:docsEmailsNeeded, termUpdateClients, vendorTicketsAwaitingMarkup: vendorTicketsAwaitingMarkup(), vendorTicketsAwaitingPayout: vendorTicketsAwaitingPayout(), nextPayoutDate: nextVendorPayoutDate() })}
+      ${renderDocsLeadColumn(docsLead, { unackedAssignments, renewalActivity: renewalTouchpointActivity(), renewalHandoffs: renewalHandoffsOpen(), contractsReady, emailsNeeded:docsEmailsNeeded, termUpdateClients, vendorTicketsAwaitingMarkup: vendorTicketsAwaitingMarkup(), vendorTicketsAwaitingPayout: vendorTicketsAwaitingPayout(), nextPayoutDate: nextVendorPayoutDate() })}
     </div>
 
     ${(renewingThisWeek.length || renewingNextWeek.length) ? `
@@ -5773,149 +5540,7 @@ function toggleDashboardDetails(){
   render();
 }
 
-// --- Renewals & membership info (admin only, moved off the dashboard so it
-// stays quick-glance — full detail lives here instead) ---
-function allClientAddOns(){
-  const rows = [];
-  state.clients.filter(c=>c.id!==INTERNAL_CLIENT_ID).forEach(client=>{
-    (client.addOns||[]).forEach(addOn=>rows.push({ client, addOn }));
-  });
-  return rows;
-}
-// Shows up for Heidi automatically once a payment's due date actually
-// arrives — not just when someone remembers to click "Mark ready to
-// process." That's the whole point of auto-computing build payment due
-// dates off Day 1/15/30 (see defaultAddOnPayments/updateAddOnField): the
-// Dashboard reminder follows from the date on its own, nothing to forget.
-// Manual "ready to process" still works too, for anything flagged ahead of
-// its due date or with no due date tracked at all.
-function paymentsReadyToProcess(){
-  const todayStr = new Date().toISOString().slice(0,10);
-  const rows = [];
-  allClientAddOns().forEach(({client,addOn})=>{
-    (addOn.payments||[]).forEach(p=>{
-      if(p.paid) return;
-      if(p.readyToProcess || (p.dueDate && p.dueDate<=todayStr)) rows.push({ client, addOn, payment:p });
-    });
-  });
-  return rows.sort((a,b)=> (a.payment.dueDate||a.payment.readyMarkedAt||'') < (b.payment.dueDate||b.payment.readyMarkedAt||'') ? -1 : 1);
-}
-// Recurring monthly maintenance has no pre-set schedule like the one-time
-// add-on payments above — someone has to remember to log each month's row
-// by hand (+ Add payment on the build) and nothing ever flagged when that
-// didn't happen, so a fee could go uncollected indefinitely with no
-// notification to Heidi. Due the moment the current month has no payment
-// row logged yet, or an earlier month's row is still unpaid.
-//
-// 30-day cycles (Nov 2026): once a build has a maintenanceStartDate (the
-// first fee's due date), the fee is due on that date and every 30 days
-// after — like membership charges, not on the 1st of the month. Those rows
-// are keyed by dueDate (YYYY-MM-DD). A build with no start date keeps the
-// old calendar-month rows (keyed by month, YYYY-MM) until one is set.
-// Cycles due before MAINT_CYCLES_TRACKED_FROM are never listed, so setting
-// a start date months back doesn't flood the Dashboard with cycles that
-// were already handled on the old monthly rows; a paid old monthly row also
-// counts for the cycle due in that same month (the switchover month).
-const MAINT_CYCLES_TRACKED_FROM = "2026-11-01";
-const MAINT_CYCLE_DAYS = 30;
 function addDaysYMD(str, n){ const d = parseYMD(str); d.setDate(d.getDate()+n); return ymd(d); }
-// Every cycle due date from the start through `uptoYMD` (inclusive).
-function maintenanceCycleDates(addOn, uptoYMD){
-  const out = [];
-  if(!addOn.maintenanceStartDate) return out;
-  for(let d = addOn.maintenanceStartDate; d <= uptoYMD && out.length < 1000; d = addDaysYMD(d, MAINT_CYCLE_DAYS)) out.push(d);
-  return out;
-}
-function nextMaintenanceDueDate(addOn){
-  if(!addOn.maintenanceStartDate) return null;
-  const today = ymd(new Date());
-  let d = addOn.maintenanceStartDate;
-  while(d <= today) d = addDaysYMD(d, MAINT_CYCLE_DAYS);
-  return d;
-}
-function maintenanceCyclePaid(addOn, dueYMD){
-  return (addOn.maintenancePayments||[]).some(p=>p.paid && (p.dueDate===dueYMD || (!p.dueDate && p.month===dueYMD.slice(0,7))));
-}
-// "2026-11-13" → "Due Nov 13, 2026"; "2026-11" → "November 2026".
-function formatMaintenanceKey(key){
-  if(key && key.length===10) return "Due " + parseYMD(key).toLocaleDateString(undefined, { month:"short", day:"numeric", year:"numeric" });
-  return formatMaintenanceMonth(key);
-}
-function maintenanceFeesDue(){
-  const today = ymd(new Date());
-  const todayYM = today.slice(0,7);
-  const rows = [];
-  allClientAddOns().forEach(({client,addOn})=>{
-    if(addOn.status!=="Active" || !(addOn.monthlyMaintenance>0 || addOn.noChargeMaintenanceStipend) || addOn.maintenanceActive===false) return;
-    const monthRows = (addOn.maintenancePayments||[]).filter(p=>p.month && !p.dueDate);
-    if(addOn.maintenanceStartDate){
-      // Old monthly rows left unpaid still need collecting.
-      const oldUnpaid = monthRows.filter(p=>!p.paid && p.month<MAINT_CYCLES_TRACKED_FROM.slice(0,7)).sort((a,b)=>a.month<b.month?-1:1);
-      const due = maintenanceCycleDates(addOn, today).filter(d=>d>=MAINT_CYCLES_TRACKED_FROM && !maintenanceCyclePaid(addOn, d));
-      const first = oldUnpaid.length ? oldUnpaid[0].month : due[0];
-      if(first) rows.push({ client, addOn, key:first, overdue: oldUnpaid.length>0 || first<today, notYetLogged: !(addOn.maintenancePayments||[]).some(p=>p.dueDate===first) && !oldUnpaid.length });
-      return;
-    }
-    const unpaid = monthRows.filter(p=>p.month<=todayYM && !p.paid).sort((a,b)=>a.month<b.month?-1:1);
-    if(unpaid.length) rows.push({ client, addOn, key:unpaid[0].month, overdue:unpaid[0].month<todayYM });
-    else if(!monthRows.some(p=>p.month===todayYM)) rows.push({ client, addOn, key:todayYM, overdue:false, notYetLogged:true });
-  });
-  return rows.sort((a,b)=>a.key<b.key?-1:1);
-}
-function renderAddOnsTab(){
-  const rows = allClientAddOns();
-  const activeMaintenanceTotal = rows
-    .filter(r=>r.addOn.status==="Active" && r.addOn.monthlyMaintenance>0 && r.addOn.maintenanceActive!==false)
-    .reduce((sum,r)=>sum+r.addOn.monthlyMaintenance,0);
-  const statusFilter = state.addOnsStatusFilter || "all";
-  const filtered = statusFilter==="all" ? rows : rows.filter(r=>r.addOn.status===statusFilter);
-  const unpaidPayments = [];
-  rows.forEach(({client,addOn})=>(addOn.payments||[]).forEach(p=>{ if(!p.paid) unpaidPayments.push({client,addOn,payment:p}); }));
-  const todayStr = new Date().toISOString().slice(0,10);
-  const duePayments = unpaidPayments.filter(r=>r.payment.dueDate).sort((a,b)=> a.payment.dueDate < b.payment.dueDate ? -1 : 1);
-  const noDatePayments = unpaidPayments.filter(r=>!r.payment.dueDate);
-  return `
-    <h2>Business Systems &amp; Software Add-Ons</h2>
-    <div class="small" style="margin-bottom:14px;">Company-wide view of every SOP, custom build, AI automation, and productized software add-on across all clients. Add or edit one from a client's Membership tab.</div>
-    <div class="stat-row">
-      <div class="stat-tile"><div class="stat-label">Total add-ons</div><div class="stat-value">${rows.length}</div></div>
-      <div class="stat-tile"><div class="stat-label">Active monthly maintenance</div><div class="stat-value">$${activeMaintenanceTotal.toFixed(0)}</div></div>
-    </div>
-    <div class="card">
-      <h3>Payments Due</h3>
-      <div class="small" style="margin-bottom:10px;">Every unpaid deposit/progress/final payment across all add-on projects — set a due date on a payment (inside a client's Add-Ons section) to have it show up here, soonest first.</div>
-      ${duePayments.length ? duePayments.map(({client,addOn,payment})=>`
-        <div class="list-item" style="cursor:pointer;" onclick="viewClientSoftwareBuild('${client.id}')">
-          <div>
-            <strong>${client.name}</strong> — ${addOn.label}: ${payment.label}
-            <div class="small" style="${payment.dueDate<todayStr?'color:var(--danger);':''}">${payment.dueDate<todayStr?'Overdue — ':'Due '}${parseYMD(payment.dueDate).toLocaleDateString()}</div>
-          </div>
-          <strong>$${(payment.amount||0).toFixed(0)}</strong>
-        </div>
-      `).join("") : `<div class="small">No upcoming payments with a due date set.</div>`}
-      ${noDatePayments.length ? `<div class="small" style="margin-top:10px;">${noDatePayments.length} more unpaid payment${noDatePayments.length===1?'':'s'} without a due date set yet.</div>` : ""}
-    </div>
-    <div class="card">
-      <div class="flex-between" style="margin-bottom:10px;">
-        <h3 style="margin:0;">All add-ons</h3>
-        <select onchange="state.addOnsStatusFilter=this.value;render();">
-          <option value="all" ${statusFilter==='all'?'selected':''}>All statuses</option>
-          ${ADDON_STATUSES.map(s=>`<option value="${s}" ${statusFilter===s?'selected':''}>${s}</option>`).join("")}
-        </select>
-      </div>
-      ${filtered.length===0 ? `<div class="small">No add-ons${statusFilter!=='all'?' with status '+statusFilter:''} yet.</div>` :
-        filtered.map(({client,addOn})=>`
-        <div class="list-item" style="cursor:pointer;" onclick="viewClientSoftwareBuild('${client.id}')">
-          <div>
-            <strong>${client.name}</strong> — ${addOn.category}: ${addOn.label}
-            <div class="small">$${(addOn.flatFee||0).toFixed(0)} flat${addOn.monthlyMaintenance>0 ? ` + $${addOn.monthlyMaintenance}/mo maintenance${addOn.maintenanceActive===false?' (paused)':''}` : ''} · added ${addOn.addedDate ? parseYMD(addOn.addedDate).toLocaleDateString() : '—'}</div>
-          </div>
-          <span class="badge" style="background:${addOn.status==='Active'?'var(--ok)':addOn.status==='Proposed'?'var(--warn)':addOn.status==='Cancelled'?'var(--danger)':'#8a7a72'};">${addOn.status}</span>
-        </div>
-      `).join("")}
-    </div>
-  `;
-}
 // --- Content Calendar (Content Creator role + admin) ---
 function currentContentCalendarMonth(){
   if(!state.contentCalendarMonth){
@@ -6698,36 +6323,12 @@ const SCORECARD_GOAL_METRICS = [
 // assistant's clocked hours exactly, while QuickBooks only reflects
 // whatever's been invoiced/run there (which lags and can miss overage
 // billed separately).
-// One-time Software Build/AI Automation/SOP/Home Reset payments live in a
-// completely separate structure (client.addOns[].payments[]) from the
-// recurring membership price monthlyEquivalentPrice reads — real revenue
-// QuickBooks counts as Income that the membership-only sum above has no
-// way to see. Matched by paidDate falling in range, across EVERY client
-// (not just currently-active ones) since a one-time project payment still
-// counts even if that client has since gone inactive or was never a
-// recurring membership client to begin with (e.g. a Home Reset-only client).
-function addOnRevenueInRange(range){
-  let total = 0;
-  state.clients.forEach(client=>{
-    (client.addOns||[]).forEach(addOn=>{
-      (addOn.payments||[]).forEach(p=>{
-        if(!p.paid || !p.paidDate) return;
-        const paidAt = new Date(p.paidDate);
-        if(paidAt < range.start || paidAt >= range.end) return;
-        total += p.amount||0;
-      });
-    });
-  });
-  return total;
-}
 function appPayrollMarginForLastMonth(){
   const period = previousCalendarMonthRange();
   const activeClients = state.clients.filter(c=>c.id!==INTERNAL_CLIENT_ID && wasClientActiveDuring(c, period));
-  const membershipRevenue = activeClients.reduce((s,c)=>s+monthlyEquivalentPrice(c)+overageForInPeriod(c, period).amount,0);
-  const addOnRevenue = addOnRevenueInRange(period);
-  const revenue = membershipRevenue + addOnRevenue;
+  const revenue = activeClients.reduce((s,c)=>s+monthlyEquivalentPrice(c)+overageForInPeriod(c, period).amount,0);
   const payroll = state.settings.assistants.reduce((s,a)=>s+payrollAmountForAssistant(a, hoursInPeriod(state.timeEntries.filter(e=>e.assistantId===a.id), period)),0);
-  return { period, revenue, membershipRevenue, addOnRevenue, payroll, marginPct: payrollMarginPct(revenue, payroll) };
+  return { period, revenue, payroll, marginPct: payrollMarginPct(revenue, payroll) };
 }
 // What TMC actually makes off vendor-facilitated services (handyman, etc.)
 // — invisible anywhere else, since QuickBooks only sees the marked-up
@@ -6879,7 +6480,7 @@ function renderScorecardTab(){
     ${(()=>{
       const ms = state.qbMonthSummary;
       const ps = state.qbLastMonthSummary;
-      const { period, revenue:appRevenue, membershipRevenue, addOnRevenue, payroll:appPayroll } = appPayrollMarginForLastMonth();
+      const { period, revenue:appRevenue, payroll:appPayroll } = appPayrollMarginForLastMonth();
       const qbMargin = ps ? payrollMarginPct(ps.income, ps.payroll) : null;
       const overTarget = qbMargin!=null && qbMargin>=PAYROLL_MARGIN_TARGET;
       const monthLabel = new Date().toLocaleDateString('en-US',{month:'long',year:'numeric'});
@@ -6951,12 +6552,11 @@ function renderScorecardTab(){
     </div>
     <div class="card">
       <h3 style="margin:0;">Operational Tracking — Last Month (estimates)</h3>
-      <div class="small" style="margin:4px 0 10px;">${periodLabel} — the app's own planning numbers: every client's current package price + overage + paid add-on/build invoices, and every assistant's clocked hours × rate. Useful for capacity/client-profitability planning, but these are estimates, not official financials — they won't always match the QuickBooks numbers above (e.g. a client's price changed since last month isn't reflected here) and are never added into Net Profit.</div>
+      <div class="small" style="margin:4px 0 10px;">${periodLabel} — the app's own planning numbers: every client's current package price + overage, and every assistant's clocked hours × rate. Useful for capacity/client-profitability planning, but these are estimates, not official financials — they won't always match the QuickBooks numbers above (e.g. a client's price changed since last month isn't reflected here) and are never added into Net Profit.</div>
       <div class="stat-row">
         <div class="stat-tile">
           <div class="stat-label">Estimated sales (incl. overage)</div>
           <div class="stat-value">$${Math.round(appRevenue).toLocaleString()}</div>
-          <div class="stat-sub">$${Math.round(membershipRevenue).toLocaleString()} membership + $${Math.round(addOnRevenue).toLocaleString()} add-on/build</div>
         </div>
         <div class="stat-tile">
           <div class="stat-label">Estimated labor cost (hours &times; rate)</div>
@@ -10135,36 +9735,12 @@ function renderClientEmailTemplates(client){
   const checkInDue = pilotCheckInDueDate(client);
   const checkInSent = !!(client.termStartDate && client.pilotCheckInSentForTermStart === client.termStartDate);
   const noEmail = !client.email;
-  const addOnPaymentRows = clientAddOnPaymentRows(client);
   const todayStr = new Date().toISOString().slice(0,10);
   const weekReceiptCount = receiptsInWindow(client, week).length;
   const periodReceiptCount = periodWindow ? receiptsInWindow(client, periodWindow).length : 0;
   const lastPeriodReceiptCount = lastPeriodWindow ? receiptsInWindow(client, lastPeriodWindow).length : 0;
   return `
     ${noEmail ? `<div class="alert warn">No client email on file — add one on the Membership tab before sending anything below.</div>` : ""}
-    ${addOnPaymentRows.length ? `
-    <div class="card">
-      <h3>Build / Add-On Payments Due</h3>
-      <div class="small" style="margin-bottom:8px;">From this client's Software Build &amp; Add-Ons section — send a heads-up as each payment milestone comes due.</div>
-      ${addOnPaymentRows.map(({addOn,payment})=>{
-        const overdue = payment.dueDate && payment.dueDate < todayStr;
-        const sent = payment.dueDate && payment.paymentEmailSentForDueDate === payment.dueDate;
-        return `
-        <div class="list-item" style="flex-direction:column;align-items:stretch;gap:6px;">
-          <div class="flex-between">
-            <div>
-              <strong>${addOn.label}</strong> — ${payment.label}
-              <div class="small" style="${overdue?'color:var(--danger);':''}">$${(payment.amount||0).toFixed(2)} · ${payment.dueDate ? (overdue?'overdue, was due ':'due ')+parseYMD(payment.dueDate).toLocaleDateString() : 'no due date set'}</div>
-            </div>
-            ${sent ? `<span class="small" style="color:var(--ok);">✓ Sent for this due date</span>` : ""}
-          </div>
-          <div>
-            <button ${noEmail?'disabled':''} onclick="emailAddOnPayment('${client.id}','${addOn.id}','${payment.id}')">Email client</button>
-            <button class="secondary" onclick="copyAddOnPaymentMessage('${client.id}','${addOn.id}','${payment.id}',this)">Copy message</button>
-          </div>
-        </div>`;
-      }).join("")}
-    </div>` : ""}
     <div class="card">
       <h3>Weekly Recap</h3>
       <div class="small" style="margin-bottom:8px;">Sat–Fri, week of ${formatPeriodRange(week)}</div>
@@ -10489,714 +10065,6 @@ function renderClientMembership(client){
       <div class="small">${escHtml(assistantRolesSummary(client))}</div>
     </div>
   `;
-}
-function renderClientAddOnsSection(client){
-  const addOns = client.addOns || [];
-  return `
-    <div class="card">
-      <div class="flex-between">
-        <h3>Business Systems &amp; Software Add-Ons</h3>
-        <button class="secondary" onclick="addClientAddOn('${client.id}')">+ Add add-on</button>
-      </div>
-      <div class="small" style="margin-bottom:10px;">Project-based add-ons (SOPs, custom builds, AI automations, productized software) — separate from this client's hourly package above. Offered to existing recurring clients, not sold standalone.</div>
-      ${addOns.length ? addOns.map(a=>renderAddOnRow(client.id, a, addOns.length)).join("") : `<div class="small">No add-ons yet.</div>`}
-    </div>
-  `;
-}
-// One collapsible card per build. The header always shows the build's name
-// and a one-line summary; opening it shows everything for that build grouped
-// into sections — details, build assistant, phases (each phase holds its own
-// fee, Day 1 and payments), monthly maintenance, and to-dos.
-// Open/closed is per browser session (state.openAddOns); by default a
-// client's only build starts open and several builds start closed.
-function toggleAddOnOpen(addOnId, open){
-  state.openAddOns = state.openAddOns || {};
-  state.openAddOns[addOnId] = open;
-  render();
-}
-function addOnSection(title, body, extraHeader){
-  return `
-      <div style="padding-top:8px;border-top:1px solid var(--cream-dark);">
-        <div class="flex-between"><label class="small" style="font-weight:600;">${title}</label>${extraHeader||""}</div>
-        ${body}
-      </div>`;
-}
-function renderAddOnRow(clientId, a, buildCount){
-  // Nathan's build (Nov 2026): no separate maintenance charge to the
-  // client at all — instead a fixed amount goes to the assistant each
-  // cycle, funded out of his existing membership fee. One-off by design
-  // (Kaylan: "this is the only time we will do this"), so it's a flag on
-  // top of the normal maintenance fields rather than a new system —
-  // maintActive covers both "normal $X/mo billed to client" and this.
-  const maintActive = a.monthlyMaintenance>0 || a.noChargeMaintenanceStipend;
-  state.openAddOns = state.openAddOns || {};
-  const open = state.openAddOns[a.id]!=null ? state.openAddOns[a.id] : (buildCount||1)<=1;
-  const pays = a.payments||[];
-  const phases = addOnPhases(a);
-  const totalFee = phases.reduce((s,ph)=>s+phaseFee(a,ph),0);
-  const todos = a.buildTodos||[];
-  const summary = [
-    a.status||"—",
-    `$${totalFee.toFixed(0)}${phases.length>1?' · '+phases.length+' phases':''}`,
-    pays.length ? `${pays.filter(p=>p.paid).length}/${pays.length} paid` : "no payment schedule",
-    maintActive ? (a.noChargeMaintenanceStipend ? "stipend" : `$${a.monthlyMaintenance}/mo`)+(a.maintenanceActive===false?' (paused)':'') : "",
-    a.buildAssistantId ? assistantName(a.buildAssistantId) : "",
-    todos.length ? `${todos.filter(t=>t.done).length}/${todos.length} to-dos` : ""
-  ].filter(Boolean).join(" · ");
-  const header = `
-      <div class="flex-between" style="cursor:pointer;gap:10px;" onclick="toggleAddOnOpen('${a.id}', ${open?'false':'true'})">
-        <div>
-          <strong>${escHtml(a.label||'Build')}</strong>
-          <div class="small">${escHtml(summary)}</div>
-        </div>
-        <span class="small" style="white-space:nowrap;">${open?'Hide ▲':'Show ▼'}</span>
-      </div>`;
-  if(!open) return `<div class="list-item" style="flex-direction:column;align-items:stretch;gap:8px;">${header}</div>`;
-
-  const details = `
-      <div class="row">
-        <div><label class="small">Build name</label><input value="${escHtml(a.label||'')}" onchange="renameAddOn('${clientId}','${a.id}',this.value)"></div>
-        <div><label class="small">Category</label>
-          <select onchange="updateAddOnCatalog('${clientId}','${a.id}',this.value)">
-            ${ADDON_CATALOG.map(c=>`<option value="${c.key}" ${a.catalogKey===c.key?'selected':''}>${c.category} — ${c.label}</option>`).join("")}
-          </select>
-        </div>
-        <div><label class="small">Status</label>
-          <select onchange="updateAddOnField('${clientId}','${a.id}','status',this.value)">
-            ${ADDON_STATUSES.map(s=>`<option value="${s}" ${a.status===s?'selected':''}>${s}</option>`).join("")}
-          </select>
-        </div>
-      </div>
-      <div class="row">
-        <div><label class="small">Counts toward goals as</label>
-          <select onchange="updateAddOnField('${clientId}','${a.id}','buildType',this.value||null)">
-            ${[["","— Pick one —"],["website","Website build"],["software","Software build"],["none","Not a build"]].map(([v,l])=>`<option value="${v}" ${addOnBuildType(a)===v||(!addOnBuildType(a)&&!v)?'selected':''}>${l}</option>`).join("")}
-          </select>
-        </div>
-        <div><label class="small">Date added</label><input type="date" value="${a.addedDate||''}" onchange="updateAddOnField('${clientId}','${a.id}','addedDate',this.value)"></div>
-        ${a.status==="Completed" ? `<div><label class="small">Completed on</label><input type="date" value="${a.completedDate||''}" onchange="updateAddOnField('${clientId}','${a.id}','completedDate',this.value)"></div>` : ""}
-      </div>
-      <div><label class="small">Notes</label><textarea id="addon_notes_${a.id}" onchange="updateAddOnField('${clientId}','${a.id}','notes',this.value)" placeholder="Scope details, custom quote basis, etc.">${a.notes||''}</textarea></div>`;
-
-  const team = `
-        <div class="small" style="margin-bottom:6px;">For a flat-fee build an assistant does instead of hourly work — her cut is a % of each phase's build cost, paid out as each payment is actually received. Leave blank if this add-on isn't assistant-built work.</div>
-        <div class="row">
-          <div><label class="small">Assigned assistant</label>
-            <select onchange="updateAddOnField('${clientId}','${a.id}','buildAssistantId',this.value||null)">
-              <option value="">— None —</option>
-              ${state.settings.assistants.filter(x=>x.active!==false).map(x=>`<option value="${x.id}" ${a.buildAssistantId===x.id?'selected':''}>${x.name}</option>`).join("")}
-            </select>
-          </div>
-          <div><label class="small">Her %</label><input id="addon_buildpct_${a.id}" type="number" step="1" min="0" max="100" value="${a.buildAssistantPercent||''}" onchange="updateAddOnField('${clientId}','${a.id}','buildAssistantPercent',parseFloat(this.value)||0)" style="max-width:90px;"></div>
-        </div>`;
-
-  const maintenance = `
-        <div class="row">
-          <div><label class="small">Monthly maintenance ($)</label><input id="addon_maint_${a.id}" type="number" step="1" value="${a.monthlyMaintenance||0}" onchange="updateAddOnField('${clientId}','${a.id}','monthlyMaintenance',parseFloat(this.value)||0)"></div>
-          ${maintActive ? `<div><label class="small">First ${a.noChargeMaintenanceStipend?'stipend':'maintenance fee'} due</label><input type="date" value="${a.maintenanceStartDate||''}" onchange="updateAddOnField('${clientId}','${a.id}','maintenanceStartDate',this.value)" title="Due on this date, then every 30 days after"></div>` : ""}
-        </div>
-        <label style="display:flex;align-items:center;gap:8px;font-size:13px;" title="Rare — only for a build like Nathan's where maintenance is funded out of an existing membership fee instead of billed separately.">
-          <input type="checkbox" ${a.noChargeMaintenanceStipend?'checked':''} onchange="updateAddOnField('${clientId}','${a.id}','noChargeMaintenanceStipend',this.checked)">
-          No charge to the client — pay the assistant a fixed amount instead (funded from an existing fee)
-        </label>
-        ${maintActive ? `
-        <label style="display:flex;align-items:center;gap:8px;font-size:13px;">
-          <input type="checkbox" ${a.maintenanceActive!==false?'checked':''} onchange="updateAddOnField('${clientId}','${a.id}','maintenanceActive',this.checked)">
-          ${a.noChargeMaintenanceStipend?'Stipend':'Monthly maintenance'} currently active/billing
-        </label>
-        ${(()=>{
-          const due = maintenanceFeesDue().find(r=>r.addOn.id===a.id);
-          const label = a.noChargeMaintenanceStipend ? `No charge to client — $${a.maintenanceAssistantFixedAmount||0} to ${assistantName(a.maintenanceAssistantId)||'(pick an assistant below)'}` : `$${a.monthlyMaintenance}`;
-          return `<div class="list-item" style="margin-top:8px;">
-            <div><strong>${a.noChargeMaintenanceStipend?'Stipend':'Monthly fee'}</strong> — ${label} ${a.maintenanceStartDate?'every 30 days':'/mo'}${a.maintenanceActive===false?' (paused)':''}
-              <div class="small" ${due&&due.overdue?'style="color:var(--danger);font-weight:600;"':''}>${due ? formatMaintenanceKey(due.key)+(due.overdue?' — overdue, still unpaid':' — unpaid') : 'Paid up ✓'}${!due && nextMaintenanceDueDate(a) ? ' · next due '+parseYMD(nextMaintenanceDueDate(a)).toLocaleDateString() : ''}</div>
-              ${!a.maintenanceStartDate ? `<div class="small" style="color:var(--rose-dark);">Set "First ${a.noChargeMaintenanceStipend?'stipend':'maintenance fee'} due" above to bill every 30 days from that date (until then it's due on the 1st of each month).</div>` : ""}
-            </div>
-            ${due ? `<button class="secondary" onclick="markMaintenanceFeePaid('${clientId}','${a.id}','${due.key}')">Mark paid</button>` : ""}
-          </div>`;
-        })()}
-        <div class="small" style="margin:8px 0 6px;">${a.noChargeMaintenanceStipend
-            ? `The maintaining assistant gets the fixed amount below once each cycle is marked paid, added to their next regular paycheck, listed separately from build pay.`
-            : `The maintaining assistant gets their % of each fee once it's marked paid — added to their next regular paycheck automatically, listed separately from build pay.`}</div>
-        <div class="row">
-          <div><label class="small">Maintaining assistant</label>
-            <select onchange="updateAddOnField('${clientId}','${a.id}','maintenanceAssistantId',this.value||null)">
-              <option value="">— None —</option>
-              ${state.settings.assistants.filter(x=>x.active!==false).map(x=>`<option value="${x.id}" ${a.maintenanceAssistantId===x.id?'selected':''}>${x.name}</option>`).join("")}
-            </select>
-          </div>
-          ${a.noChargeMaintenanceStipend
-            ? `<div><label class="small">Fixed amount per cycle ($)</label><input id="addon_maintfixed_${a.id}" type="number" step="1" min="0" value="${a.maintenanceAssistantFixedAmount||''}" onchange="updateAddOnField('${clientId}','${a.id}','maintenanceAssistantFixedAmount',parseFloat(this.value)||0)" style="max-width:120px;"></div>`
-            : `<div><label class="small">Their %</label><input id="addon_maintpct_${a.id}" type="number" step="1" min="0" max="100" value="${a.maintenanceAssistantPercent||''}" onchange="updateAddOnField('${clientId}','${a.id}','maintenanceAssistantPercent',parseFloat(this.value)||0)" style="max-width:90px;"></div>`}
-        </div>
-        ${(a.maintenancePayments||[]).slice().sort((x,y)=> (y.dueDate||y.month||'') < (x.dueDate||x.month||'') ? -1 : 1).map(p=>renderMaintenancePaymentRow(clientId,a,p)).join("")}
-        <div style="margin-top:6px;"><button class="secondary" onclick="addMaintenancePayment('${clientId}','${a.id}')">+ Add ${a.maintenanceStartDate?'payment':'month'}</button></div>` : `
-        <div class="small" style="margin-top:4px;">Set a monthly amount (or tick "No charge to the client") to track recurring payments and the assistant's split.</div>`}`;
-
-  const todoSection = a.buildAssistantId ? addOnSection("To-Dos &amp; Deadlines", (a.buildTodos&&a.buildTodos.length) ? renderBuildTodoList(clientId, a, true) : `
-          <div class="small" style="margin-top:6px;">No to-dos yet. <a href="#" onclick="seedDefaultBuildTodos('${clientId}','${a.id}');return false;">Start from the standard build checklist</a>, or add your own.</div>`,
-      `<button class="secondary" style="padding:2px 8px;" onclick="addBuildTodo('${clientId}','${a.id}')">+ Add to-do</button>`) : "";
-
-  return `
-    <div class="list-item" style="flex-direction:column;align-items:stretch;gap:8px;">
-      ${header}
-      ${addOnSection("Details", details)}
-      ${addOnSection("Build Assistant &amp; Pay (optional)", team)}
-      ${addOnSection("Phases &amp; Payments", renderAddOnPhases(clientId, a))}
-      ${addOnSection("Monthly Maintenance", maintenance)}
-      ${todoSection}
-      <div><button class="danger" onclick="removeClientAddOn('${clientId}','${a.id}')">Delete</button></div>
-    </div>
-  `;
-}
-// Renaming a build sticks: picking a different Category afterwards no
-// longer overwrites a name someone typed (labelCustom).
-function renameAddOn(clientId, addOnId, value){
-  const name = (value||"").trim();
-  if(!name){ render(); return; }
-  updateAddOnById(clientId, addOnId, a=>({ ...a, label:name, labelCustom:true }));
-}
-// Membership / Software switches for one client (top of Software Build).
-function renderClientCategoryCard(client){
-  if(client.id===INTERNAL_CLIENT_ID) return "";
-  const auto = (client.softwareClient!==true && client.softwareClient!==false);
-  return `
-    <div class="card">
-      <h3 style="margin:0 0 6px;">Client categories</h3>
-      <div style="display:flex;gap:18px;flex-wrap:wrap;">
-        <label style="display:flex;align-items:center;gap:8px;font-size:13px;">
-          <input type="checkbox" ${isMembershipClient(client)?'checked':''} onchange="updateClientField('${client.id}','membershipClient',this.checked)">
-          Membership (hour package)
-        </label>
-        <label style="display:flex;align-items:center;gap:8px;font-size:13px;">
-          <input type="checkbox" ${isSoftwareClient(client)?'checked':''} onchange="updateClientField('${client.id}','softwareClient',this.checked)">
-          Software (software or website build)
-        </label>
-      </div>
-      <div class="small" style="margin-top:4px;">${auto ? "Software is set automatically (on when this client has a build that isn't cancelled) until you change it here." : "Set by hand."} A client with both shows up in both lists on the Clients tab, each with its own records. Untick Software for a website built on package hours.</div>
-    </div>`;
-}
-// ---- Build phases ----
-// A build's payments can be split into phases (Phase 1, Phase 2, …). Each
-// payment carries a phaseId; a payment without one belongs to the first
-// phase, so every schedule created before phases existed is Phase 1 with no
-// data migration. Payments stay one flat list on the add-on (addOn.payments)
-// so Heidi's due/ready alerts, payment emails, payroll build pay and revenue
-// all keep working for every phase unchanged.
-// Phase 1's fee and Day 1 are the build's own flatFee / buildStartDate;
-// later phases store their own fee / startDate / basisAmount.
-const FIRST_PHASE_ID = "phase_1";
-function addOnPhases(a){
-  return (a.phases && a.phases.length) ? a.phases : [{ id:FIRST_PHASE_ID, name:"Phase 1" }];
-}
-function paymentPhaseId(a, p){
-  const phases = addOnPhases(a);
-  return (p.phaseId && phases.some(ph=>ph.id===p.phaseId)) ? p.phaseId : phases[0].id;
-}
-function isFirstPhase(a, phaseId){ return addOnPhases(a)[0].id===phaseId; }
-function phaseFee(a, phase){ return isFirstPhase(a, phase.id) ? (a.flatFee||0) : (phase.fee||0); }
-function phaseName(a, p){
-  const phases = addOnPhases(a);
-  if(phases.length<2) return "";
-  return (phases.find(ph=>ph.id===paymentPhaseId(a,p))||{}).name || "";
-}
-// Each phase is one box holding everything for that phase: its name, fee,
-// Day 1, the build cost the assistant's % is based on, and its payments.
-// Phase 1's fee / Day 1 / basis are still stored on the build itself
-// (flatFee / buildStartDate / buildAssistantBasisAmount), so payroll,
-// alerts and goals read them exactly as before — only where they're edited
-// moved. Renaming Phase 1 saves a phases list, which is harmless: payments
-// without a phaseId still belong to the first phase.
-function renderAddOnPhases(clientId, a){
-  const phases = addOnPhases(a);
-  const multi = phases.length > 1;
-  const hasPayments = (a.payments||[]).length > 0;
-  state.openAddOnPhases = state.openAddOnPhases || {};
-  return phases.map((ph, i)=>{
-    const pays = (a.payments||[]).filter(p=>paymentPhaseId(a,p)===ph.id);
-    const paidCount = pays.filter(p=>p.paid).length;
-    const total = pays.reduce((s,p)=>s+(p.amount||0),0);
-    const key = a.id+":"+ph.id;
-    // Open by default: the phase still being paid (or the only one).
-    const firstUnpaidIdx = phases.findIndex(x=>(a.payments||[]).some(p=>paymentPhaseId(a,p)===x.id && !p.paid));
-    const open = state.openAddOnPhases[key]!=null ? state.openAddOnPhases[key] : (!multi || i===firstUnpaidIdx || (firstUnpaidIdx<0 && i===phases.length-1));
-    const first = i===0;
-    const fee = phaseFee(a, ph);
-    const startDate = first ? (a.buildStartDate||'') : (ph.startDate||'');
-    const basis = first
-      ? (a.buildAssistantBasisAmount!=null ? a.buildAssistantBasisAmount : (a.flatFee||0))
-      : (ph.basisAmount!=null ? ph.basisAmount : (ph.fee||0));
-    const feeChange = first
-      ? `updateAddOnField('${clientId}','${a.id}','flatFee',parseFloat(this.value)||0)`
-      : `updateAddOnPhaseField('${clientId}','${a.id}','${ph.id}','fee',parseFloat(this.value)||0)`;
-    const dayChange = first
-      ? `updateAddOnField('${clientId}','${a.id}','buildStartDate',this.value)`
-      : `updateAddOnPhaseField('${clientId}','${a.id}','${ph.id}','startDate',this.value)`;
-    const basisChange = first
-      ? `updateAddOnField('${clientId}','${a.id}','buildAssistantBasisAmount',parseFloat(this.value)||0)`
-      : `updateAddOnPhaseField('${clientId}','${a.id}','${ph.id}','basisAmount',parseFloat(this.value)||0)`;
-    return `
-      <div style="margin-top:8px;border:1px solid var(--cream-dark);border-radius:8px;padding:6px 10px;">
-        <div class="flex-between" style="cursor:pointer;" onclick="state.openAddOnPhases['${key}']=${open?'false':'true'};render();">
-          <strong>${escHtml(ph.name||('Phase '+(i+1)))}</strong>
-          <span class="small">$${fee.toFixed(0)}${pays.length?' · '+paidCount+'/'+pays.length+' paid':''}${startDate?' · Day 1 '+parseYMD(startDate).toLocaleDateString():''} ${open?'▲':'▼'}</span>
-        </div>
-        ${open ? `
-          <div class="row" style="margin-top:6px;">
-            <div><label class="small">Phase name</label><input value="${escHtml(ph.name||('Phase '+(i+1)))}" onchange="updateAddOnPhaseField('${clientId}','${a.id}','${ph.id}','name',this.value.trim()||'Phase ${i+1}')"></div>
-            <div><label class="small">${first?'Flat fee':'Phase fee'} ($)</label><input ${first?`id="addon_fee_${a.id}"`:''} type="number" step="1" value="${fee}" onchange="${feeChange}" style="max-width:120px;"></div>
-            <div><label class="small">Day 1 (deposit received)</label><input type="date" value="${startDate}" onchange="${dayChange}"></div>
-            ${a.buildAssistantId ? `<div><label class="small">Build cost her % is based on ($)</label><input ${first?`id="addon_buildbasis_${a.id}"`:''} type="number" step="1" value="${basis}" onchange="${basisChange}" style="max-width:120px;"></div>` : ""}
-          </div>
-          <div class="small">${first
-            ? `Day 1 sets the due dates of this phase's unpaid payments.${a.buildAssistantId?' Only change the build cost if the client is charged more than the real build cost (the markup is TMC’s margin, not part of her %).':''}`
-            : `Changing the phase fee re-splits its unpaid payments 50/25/25; Day 1 sets their due dates (Day 1 / 15 / 30).`}</div>
-          ${first && !hasPayments
-            ? `<div style="margin-top:6px;"><button class="secondary" onclick="generateAddOnPayments('${clientId}','${a.id}')">+ Generate 50/25/25 payment schedule</button></div>`
-            : (pays.map(p=>renderAddOnPaymentRow(clientId,a,p)).join("") || `<div class="small">No payments in this phase.</div>`)}
-          ${!first && paidCount===0 ? `<div style="margin-top:6px;"><button class="danger" style="padding:2px 8px;" onclick="removeAddOnPhase('${clientId}','${a.id}','${ph.id}')">Remove phase</button></div>` : ""}
-        ` : ""}
-      </div>`;
-  }).join("") + (hasPayments ? `<div style="margin-top:8px;"><button class="secondary" onclick="addAddOnPhase('${clientId}','${a.id}')">+ Add phase</button></div>` : "");
-}
-function updateAddOnById(clientId, addOnId, fn){
-  const client = state.clients.find(c=>c.id===clientId);
-  if(!client) return;
-  const addOns = (client.addOns||[]).map(a=> a.id===addOnId ? fn(a) : a);
-  upsert("clients", clientId, { addOns });
-}
-// Standard 3-payment split (50/25/25 at Day 1/15/30) for a new phase —
-// amounts and dates stay editable per payment afterward.
-function addAddOnPhase(clientId, addOnId){
-  updateAddOnById(clientId, addOnId, a=>{
-    const phases = addOnPhases(a).map(ph=>({ ...ph }));
-    const phase = { id:newId("phase"), name:"Phase "+(phases.length+1), fee:0, startDate:"" };
-    const payments = [...(a.payments||[]), ...defaultAddOnPayments(0, "").map(p=>({ ...p, phaseId:phase.id }))];
-    state.openAddOnPhases = state.openAddOnPhases || {};
-    state.openAddOnPhases[a.id+":"+phase.id] = true;
-    return { ...a, phases:[...phases, phase], payments };
-  });
-}
-function updateAddOnPhaseField(clientId, addOnId, phaseId, field, value){
-  updateAddOnById(clientId, addOnId, a=>{
-    const phases = addOnPhases(a).map(ph=> ph.id===phaseId ? { ...ph, [field]: value } : { ...ph });
-    let payments = a.payments||[];
-    const SPLIT = { 0:0.5, 14:0.25, 29:0.25 };
-    if(field==="fee"){
-      // Re-split only standard (offset-tagged), unpaid payments — a paid
-      // payment is history and a hand-added one is left as entered.
-      payments = payments.map(p=>{
-        if(paymentPhaseId(a,p)!==phaseId || p.paid || SPLIT[p.dueDayOffset]==null) return p;
-        return { ...p, amount: Math.round((value||0)*SPLIT[p.dueDayOffset]*100)/100 };
-      });
-    }
-    if(field==="startDate" && value){
-      payments = payments.map(p=>{
-        if(paymentPhaseId(a,p)!==phaseId || p.paid || p.dueDayOffset==null) return p;
-        return { ...p, dueDate: new Date(parseYMD(value).getTime() + p.dueDayOffset*86400000).toISOString().slice(0,10) };
-      });
-    }
-    return { ...a, phases, payments };
-  });
-}
-function removeAddOnPhase(clientId, addOnId, phaseId){
-  if(!confirm("Remove this phase and its unpaid payments?")) return;
-  updateAddOnById(clientId, addOnId, a=>{
-    if((a.payments||[]).some(p=>paymentPhaseId(a,p)===phaseId && p.paid)) return a; // never drop payment history
-    return { ...a,
-      phases: addOnPhases(a).filter(ph=>ph.id!==phaseId),
-      payments: (a.payments||[]).filter(p=>paymentPhaseId(a,p)!==phaseId) };
-  });
-}
-// ---- Mark a monthly maintenance fee paid (Dashboard alert + build) ----
-// Same idea as the membership charge Complete button: asks for a name
-// (admin logins are shared), stamps date + amount + who, and the alert
-// comes back by itself next month because that month has no paid row yet.
-// Maintenance runs on calendar months (YYYY-MM rows), so "next due date"
-// is simply next month. The maintenance rows ARE the payment history.
-// `key` is a cycle due date (YYYY-MM-DD, 30-day builds) or a month
-// (YYYY-MM, builds with no maintenance start date yet).
-function markMaintenanceFeePaid(clientId, addOnId, key){
-  const client = state.clients.find(c=>c.id===clientId);
-  const addOn = client && (client.addOns||[]).find(a=>a.id===addOnId);
-  if(!addOn) return;
-  const isCycle = key && key.length===10;
-  let lastName = "";
-  try { lastName = localStorage.getItem("tmcBillingCheckName") || ""; } catch(e){}
-  const name = (prompt("Mark "+client.name+"'s maintenance fee ("+formatMaintenanceKey(key)+", $"+(addOn.monthlyMaintenance||0)+") as paid?\n\nYour name (saved with the payment):", lastName) || "").trim();
-  if(!name) return;
-  try { localStorage.setItem("tmcBillingCheckName", name); } catch(e){}
-  const stamp = { paid:true, paidDate:ymd(new Date()), paidBy:name, paidMarkedAt:new Date().toISOString() };
-  updateAddOnMaintenancePayments(clientId, addOnId, (list, a)=>{
-    // A cycle can take over an unpaid old monthly row for the same month
-    // (switchover month), so history doesn't keep a stale unpaid row.
-    const existing = isCycle
-      ? (list.find(p=>p.dueDate===key) || list.find(p=>!p.dueDate && !p.paid && p.month===key.slice(0,7)))
-      : list.find(p=>!p.dueDate && p.month===key);
-    if(existing) return list.map(p=> p.id===existing.id ? { ...p, ...stamp, ...(isCycle?{ dueDate:key }:{}), amount: p.amount || a.monthlyMaintenance || 0 } : p);
-    const row = isCycle ? { dueDate:key } : { month:key };
-    return [...list, { id:newId("maintpay"), ...row, amount:a.monthlyMaintenance||0, ...stamp }];
-  });
-}
-function renderAddOnPaymentRow(clientId, a, p){
-  const addOnId = a.id;
-  const todayStr = new Date().toISOString().slice(0,10);
-  const overdue = !p.paid && p.dueDate && p.dueDate < todayStr;
-  const cut = buildAssistantCut(a, p);
-  return `
-    <div class="row" style="align-items:flex-end;margin-top:6px;">
-      <div><label class="small">${p.label}</label><input id="addon_pay_amt_${p.id}" type="number" step="1" value="${p.amount||0}" onchange="updateAddOnPaymentField('${clientId}','${addOnId}','${p.id}','amount',parseFloat(this.value)||0)" style="max-width:110px;"></div>
-      <div><label class="small">Due${overdue?' — overdue':''}</label><input type="date" value="${p.dueDate||''}" onchange="updateAddOnPaymentField('${clientId}','${addOnId}','${p.id}','dueDate',this.value)" style="${overdue?'border-color:var(--danger);':''}"></div>
-      <label style="display:flex;align-items:center;gap:6px;font-size:13px;padding-bottom:8px;">
-        <input type="checkbox" ${p.paid?'checked':''} onchange="updateAddOnPaymentField('${clientId}','${addOnId}','${p.id}','paid',this.checked)">
-        Paid${p.paid && p.paidDate ? ' ('+parseYMD(p.paidDate).toLocaleDateString()+')' : ''}
-      </label>
-    </div>
-    ${cut>0 ? `<div class="small" style="color:var(--rose-dark);margin-top:2px;">${assistantName(a.buildAssistantId)} earns $${cut.toFixed(2)} (${a.buildAssistantPercent}%) ${p.paid?'— rolled into her '+formatPeriodRange(currentPayrollPeriod(new Date(p.paidDate)))+' paycheck, no separate payout needed':'— once this is marked paid, it gets added to her next regular paycheck automatically, not paid out separately'}</div>` : ""}
-    ${!p.paid ? `
-    <div style="margin-top:2px;">
-      ${p.readyToProcess
-        ? `<span class="small" style="color:var(--ok);">✓ Marked ready to process${p.readyMarkedAt?' on '+parseYMD(p.readyMarkedAt).toLocaleDateString():''} — showing on the Dashboard for Heidi.</span> <button class="secondary" style="padding:2px 8px;" onclick="updateAddOnPaymentField('${clientId}','${addOnId}','${p.id}','readyToProcess',false)">Undo</button>`
-        : `<button class="secondary" onclick="markAddOnPaymentReady('${clientId}','${addOnId}','${p.id}')">Mark ready to process</button>`}
-    </div>` : ""}
-  `;
-}
-function renderBuildTodoList(clientId, a, isAdmin){
-  const phases = [];
-  (a.buildTodos||[]).forEach(t=>{ if(!phases.includes(t.phase)) phases.push(t.phase); });
-  return phases.map(phase=>`
-    <div style="margin-top:8px;">
-      <div class="small" style="font-weight:600;">${phase}</div>
-      ${a.buildTodos.filter(t=>t.phase===phase).map(t=>{
-        const due = buildTodoDueDate(a, t);
-        const overdue = !t.done && due && due.getTime() < Date.now();
-        return `
-        <div class="checklist-item">
-          <input type="checkbox" ${t.done?'checked':''} onchange="toggleBuildTodo('${clientId}','${a.id}','${t.id}',this.checked)">
-          <label style="flex:1;">${escHtml(t.text)}${due?` <span class="small" style="${overdue?'color:var(--danger);':''}">— ${overdue?'overdue, was due':'due'} ${due.toLocaleDateString()}</span>`:''}</label>
-          ${isAdmin ? `<button class="secondary" style="padding:2px 8px;" onclick="removeBuildTodo('${clientId}','${a.id}','${t.id}')">✕</button>` : ""}
-        </div>`;
-      }).join("")}
-    </div>
-  `).join("");
-}
-// Per the SOW template's standard payment schedule: 50% deposit at
-// signing, 25% progress payment when build/revisions are complete, 25%
-// final payment at project handoff. Amounts default to that split but
-// stay independently editable per payment afterward — real projects
-// sometimes negotiate a different split, and editing here should never
-// silently get overwritten by a later flat-fee change.
-// A reasonable generic starting checklist for a flat-fee build assigned to
-// an assistant (website build, dashboard, automation, etc.) — phases match
-// the standard build/revision/handoff shape most of these projects follow.
-// Admin can edit/remove/add items per build since real scope always
-// varies; this is just a fast starting point, not a fixed template.
-const DEFAULT_BUILD_TODOS = [
-  { phase:"Setup", text:"Review intake details (brand, colors, fonts, logo, content)", dueDayOffset:3 },
-  { phase:"Setup", text:"Collect any outstanding content/photos from the client", dueDayOffset:3 },
-  { phase:"Setup", text:"Send design direction for admin approval", dueDayOffset:3 },
-  { phase:"Build", text:"Build out all pages/features", dueDayOffset:10 },
-  { phase:"Build", text:"Send full build to admin for review", dueDayOffset:10 },
-  { phase:"Build", text:"Send to client for their review", dueDayOffset:14 },
-  { phase:"Revisions", text:"Complete each round of revisions within 2 business days", dueDayOffset:28 },
-  { phase:"Revisions", text:"Final check across devices after the last round", dueDayOffset:28 },
-  { phase:"Handoff", text:"Send details for the how-to guide", dueDayOffset:28 },
-  { phase:"Handoff", text:"Submit all deliverables, confirm launch-ready", dueDayOffset:28 }
-];
-function seedDefaultBuildTodos(clientId, addOnId){
-  const client = state.clients.find(c=>c.id===clientId);
-  if(!client) return;
-  const addOns = (client.addOns||[]).map(a=>{
-    if(a.id!==addOnId) return a;
-    if(a.buildTodos && a.buildTodos.length) return a; // never overwrite existing work
-    return { ...a, buildTodos: DEFAULT_BUILD_TODOS.map(t=>({ id:newId("todo"), ...t, done:false, doneAt:"" })) };
-  });
-  upsert("clients", clientId, { addOns });
-}
-function addBuildTodo(clientId, addOnId){
-  const client = state.clients.find(c=>c.id===clientId);
-  if(!client) return;
-  const text = (prompt("To-do text:") || "").trim();
-  if(!text) return;
-  const addOns = (client.addOns||[]).map(a=> a.id===addOnId ? {
-    ...a,
-    buildTodos: [...(a.buildTodos||[]), { id:newId("todo"), phase:"Build", text, dueDayOffset:null, done:false, doneAt:"" }]
-  } : a);
-  upsert("clients", clientId, { addOns });
-}
-// Applies every field change to a to-do in ONE write. Two back-to-back
-// writes (e.g. "done" then "doneAt") don't work with Firestore: the second
-// one rebuilds addOns from state.clients before the first write's snapshot
-// has landed, so it writes the OLD done value straight back — the checkbox
-// just un-ticks itself. (Preview mode saves locally and instantly, so it
-// never showed there.)
-function updateBuildTodoFields(clientId, addOnId, todoId, patch){
-  const client = state.clients.find(c=>c.id===clientId);
-  if(!client) return;
-  const addOns = (client.addOns||[]).map(a=>{
-    if(a.id!==addOnId) return a;
-    const buildTodos = (a.buildTodos||[]).map(t=> t.id===todoId ? { ...t, ...patch } : t);
-    return { ...a, buildTodos };
-  });
-  upsert("clients", clientId, { addOns });
-}
-function updateBuildTodoField(clientId, addOnId, todoId, field, value){
-  updateBuildTodoFields(clientId, addOnId, todoId, { [field]:value });
-}
-function toggleBuildTodo(clientId, addOnId, todoId, done){
-  updateBuildTodoFields(clientId, addOnId, todoId, { done, doneAt: done ? new Date().toISOString() : "" });
-}
-function removeBuildTodo(clientId, addOnId, todoId){
-  const client = state.clients.find(c=>c.id===clientId);
-  if(!client) return;
-  if(!confirm("Remove this to-do?")) return;
-  const addOns = (client.addOns||[]).map(a=>{
-    if(a.id!==addOnId) return a;
-    return { ...a, buildTodos: (a.buildTodos||[]).filter(t=>t.id!==todoId) };
-  });
-  upsert("clients", clientId, { addOns });
-}
-// The assistant's cut of a single payment milestone — e.g. 25% of the
-// deposit — derived live from the existing payment schedule rather than
-// stored separately, so there's only ever one set of numbers to keep in
-// sync (the client's own payment amounts).
-// buildAssistantBasisAmount is what the assistant's % is actually
-// calculated FROM — separate from flatFee (what the client is billed) for
-// cases where TMC marks the build up (e.g. client is charged $1,500 but
-// the real build cost — what the assistant's cut is based on — is less;
-// the markup is TMC's own margin, not something she gets a % of). Each
-// payment's cut is that SAME proportion of the basis amount that the
-// payment itself represents of the total flat fee (50/25/25, or whatever
-// the schedule's actually been edited to) — not just a flat % of the
-// payment's own dollar amount, which would silently use flatFee as the
-// basis even when a separate basis amount has been set.
-function buildAssistantCut(addOn, payment){
-  if(!addOn.buildAssistantId || !addOn.buildAssistantPercent) return 0;
-  // Each phase has its own fee and basis (Phase 1 = the build's flatFee /
-  // buildAssistantBasisAmount, as before phases existed).
-  const phaseId = paymentPhaseId(addOn, payment);
-  const phase = addOnPhases(addOn).find(ph=>ph.id===phaseId);
-  const first = isFirstPhase(addOn, phaseId);
-  const fee = first ? addOn.flatFee : (phase.fee||0);
-  if(!fee) return 0;
-  const basis = first
-    ? (addOn.buildAssistantBasisAmount!=null ? addOn.buildAssistantBasisAmount : addOn.flatFee)
-    : (phase.basisAmount!=null ? phase.basisAmount : fee);
-  const proportionOfTotal = (payment.amount||0) / fee;
-  return Math.round(basis * proportionOfTotal * (addOn.buildAssistantPercent/100) * 100) / 100;
-}
-function buildTodoDueDate(addOn, todo){
-  if(!addOn.buildStartDate || todo.dueDayOffset==null) return null;
-  return new Date(parseYMD(addOn.buildStartDate).getTime() + todo.dueDayOffset*24*3600000);
-}
-// dueDayOffset (0/14/29) ties each standard milestone to the build's own
-// Day 1/15/30 — "1st day of their 30-day period: 50%, 15th day: 25%, 30th/
-// last day: 25%." If a start date is already known at creation time the
-// actual dueDate is filled in immediately; either way updateAddOnField's
-// buildStartDate branch keeps these in sync if the start date is set or
-// changes later, so Heidi's due-date reminders are never off relying on
-// someone to compute these by hand.
-function defaultAddOnPayments(flatFee, buildStartDate){
-  const fee = flatFee || 0;
-  const dayDate = offset => buildStartDate ? new Date(parseYMD(buildStartDate).getTime() + offset*86400000).toISOString().slice(0,10) : "";
-  return [
-    { id: newId("pay"), label:"50% Deposit", amount: Math.round(fee*0.5*100)/100, dueDayOffset:0, dueDate:dayDate(0), paid:false, paidDate:"" },
-    { id: newId("pay"), label:"25% Progress Payment", amount: Math.round(fee*0.25*100)/100, dueDayOffset:14, dueDate:dayDate(14), paid:false, paidDate:"" },
-    { id: newId("pay"), label:"25% Final Payment", amount: Math.round(fee*0.25*100)/100, dueDayOffset:29, dueDate:dayDate(29), paid:false, paidDate:"" }
-  ];
-}
-function addClientAddOn(clientId){
-  const client = state.clients.find(c=>c.id===clientId);
-  if(!client) return;
-  const catalogItem = ADDON_CATALOG[0];
-  const flatFee = catalogItem.flatFee || catalogItem.noteDefault || 0;
-  const addOn = {
-    id: newId("addon"),
-    catalogKey: catalogItem.key,
-    category: catalogItem.category,
-    label: catalogItem.label,
-    flatFee,
-    monthlyMaintenance: catalogItem.maintenance || 0,
-    maintenanceActive: true,
-    status: "Proposed",
-    addedDate: new Date().toISOString().slice(0,10),
-    notes: catalogItem.note || "",
-    payments: defaultAddOnPayments(flatFee)
-  };
-  upsert("clients", clientId, { addOns: [...(client.addOns||[]), addOn] });
-}
-// Backfills a 50/25/25 schedule for add-ons created before payment
-// tracking existed — never called automatically, so it can't clobber a
-// schedule that's already been customized.
-function generateAddOnPayments(clientId, addOnId){
-  const client = state.clients.find(c=>c.id===clientId);
-  if(!client) return;
-  const addOns = (client.addOns||[]).map(a=> a.id===addOnId ? { ...a, payments: defaultAddOnPayments(a.flatFee, a.buildStartDate) } : a);
-  upsert("clients", clientId, { addOns });
-}
-// The in-app replacement for "text Heidi when a milestone payment is
-// ready" — marking it here surfaces it on the admin Dashboard's "Payments
-// Ready to Process" card, which is the first thing anyone sees on login,
-// instead of relying on a separate text message every time.
-function markAddOnPaymentReady(clientId, addOnId, paymentId){
-  const client = state.clients.find(c=>c.id===clientId);
-  if(!client) return;
-  const addOns = (client.addOns||[]).map(a=>{
-    if(a.id!==addOnId) return a;
-    const payments = (a.payments||[]).map(p=> p.id===paymentId ? { ...p, readyToProcess:true, readyMarkedAt:new Date().toISOString().slice(0,10) } : p);
-    return { ...a, payments };
-  });
-  upsert("clients", clientId, { addOns });
-}
-function updateAddOnPaymentField(clientId, addOnId, paymentId, field, value){
-  const client = state.clients.find(c=>c.id===clientId);
-  if(!client) return;
-  const addOns = (client.addOns||[]).map(a=>{
-    if(a.id!==addOnId) return a;
-    const payments = (a.payments||[]).map(p=>{
-      if(p.id!==paymentId) return p;
-      const updated = { ...p, [field]: value };
-      // Checking "Paid" with no paid-date yet defaults it to today rather
-      // than leaving it blank; unchecking clears it so re-checking later
-      // doesn't show a stale date from a previous mistaken check-off.
-      if(field==="paid") updated.paidDate = value ? (p.paidDate || new Date().toISOString().slice(0,10)) : "";
-      return updated;
-    });
-    return { ...a, payments };
-  });
-  upsert("clients", clientId, { addOns });
-}
-function updateAddOnCatalog(clientId, addOnId, catalogKey){
-  const client = state.clients.find(c=>c.id===clientId);
-  if(!client) return;
-  const catalogItem = ADDON_CATALOG.find(c=>c.key===catalogKey);
-  if(!catalogItem) return;
-  const addOns = (client.addOns||[]).map(a=> a.id===addOnId ? {
-    ...a,
-    catalogKey: catalogItem.key,
-    category: catalogItem.category,
-    label: a.labelCustom ? a.label : catalogItem.label,
-    flatFee: catalogItem.flatFee || catalogItem.noteDefault || 0,
-    monthlyMaintenance: catalogItem.maintenance || 0,
-    notes: catalogItem.note || a.notes
-  } : a);
-  upsert("clients", clientId, { addOns });
-}
-function updateAddOnField(clientId, addOnId, field, value){
-  const client = state.clients.find(c=>c.id===clientId);
-  if(!client) return;
-  const addOns = (client.addOns||[]).map(a=>{
-    if(a.id!==addOnId) return a;
-    const updated = { ...a, [field]: value };
-    // Goals tab counts a build in the month it was completed — stamp that
-    // the moment it's marked Completed (editable after), clear it if it's
-    // moved back out so it stops counting.
-    if(field==="status") updated.completedDate = value==="Completed" ? (a.completedDate || ymd(new Date())) : "";
-    // Keep each payment's due date in sync with Day 1 whenever it's set or
-    // changed — re-deriving dueDayOffset-tagged payments only (a payment
-    // added by hand, with no offset, is left exactly as whoever set it
-    // wanted) and never touching one that's already been paid, since
-    // that's history, not a schedule to keep adjusting.
-    if(field==="buildStartDate" && value){
-      // Day 1 here is Phase 1's — later phases have their own Phase Day 1.
-      updated.payments = (a.payments||[]).map(p=>{
-        if(p.paid || p.dueDayOffset==null || !isFirstPhase(a, paymentPhaseId(a,p))) return p;
-        return { ...p, dueDate: new Date(parseYMD(value).getTime() + p.dueDayOffset*86400000).toISOString().slice(0,10) };
-      });
-    }
-    return updated;
-  });
-  upsert("clients", clientId, { addOns });
-}
-// ---- Recurring monthly maintenance — one payment row per month, so the
-// maintaining assistant's % is only counted once that month's fee is
-// actually collected (same rule as build pay), in the payroll period it
-// was marked paid.
-function maintenanceAssistantCut(addOn, payment){
-  if(!addOn.maintenanceAssistantId) return 0;
-  // No-charge stipend (Nathan's build): a fixed amount regardless of what's
-  // billed to the client (nothing), not a % of a payment amount.
-  if(addOn.noChargeMaintenanceStipend) return addOn.maintenanceAssistantFixedAmount||0;
-  if(!addOn.maintenanceAssistantPercent) return 0;
-  return Math.round((payment.amount||0) * (addOn.maintenanceAssistantPercent/100) * 100) / 100;
-}
-function formatMaintenanceMonth(ym){
-  if(!ym) return "Month not set";
-  const [y,m] = ym.split("-").map(Number);
-  return new Date(y, m-1, 1).toLocaleDateString(undefined, { month:"long", year:"numeric" });
-}
-function renderMaintenancePaymentRow(clientId, a, p){
-  const cut = maintenanceAssistantCut(a, p);
-  return `
-    <div class="row" style="align-items:flex-end;margin-top:6px;">
-      ${p.dueDate
-        ? `<div><label class="small">Due</label><input type="date" value="${p.dueDate}" onchange="updateMaintenancePaymentField('${clientId}','${a.id}','${p.id}','dueDate',this.value)" style="max-width:160px;"></div>`
-        : `<div><label class="small">Month</label><input type="month" value="${p.month||''}" onchange="updateMaintenancePaymentField('${clientId}','${a.id}','${p.id}','month',this.value)" style="max-width:160px;"></div>`}
-      <div><label class="small">Amount ($)</label><input id="addon_maintpay_amt_${p.id}" type="number" step="1" value="${p.amount||0}" onchange="updateMaintenancePaymentField('${clientId}','${a.id}','${p.id}','amount',parseFloat(this.value)||0)" style="max-width:110px;"></div>
-      <label style="display:flex;align-items:center;gap:6px;font-size:13px;padding-bottom:8px;">
-        <input type="checkbox" ${p.paid?'checked':''} onchange="updateMaintenancePaymentField('${clientId}','${a.id}','${p.id}','paid',this.checked)">
-        Paid${p.paid && p.paidDate ? ' ('+parseYMD(p.paidDate).toLocaleDateString()+(p.paidBy?', marked by '+escHtml(p.paidBy):'')+')' : ''}
-      </label>
-      <div style="padding-bottom:6px;"><button class="secondary" style="padding:2px 8px;" onclick="removeMaintenancePayment('${clientId}','${a.id}','${p.id}')">✕</button></div>
-    </div>
-    ${cut>0 ? `<div class="small" style="color:var(--rose-dark);margin-top:2px;">${formatMaintenanceKey(p.dueDate||p.month)}: ${assistantName(a.maintenanceAssistantId)} earns $${cut.toFixed(2)} (${a.maintenanceAssistantPercent}%) ${p.paid?'— rolled into the '+formatPeriodRange(currentPayrollPeriod(new Date(p.paidDate)))+' paycheck':'— added to the next regular paycheck once this month is marked paid'}</div>` : ""}
-  `;
-}
-function updateAddOnMaintenancePayments(clientId, addOnId, fn){
-  const client = state.clients.find(c=>c.id===clientId);
-  if(!client) return;
-  const addOns = (client.addOns||[]).map(a=> a.id===addOnId ? { ...a, maintenancePayments: fn(a.maintenancePayments||[], a) } : a);
-  upsert("clients", clientId, { addOns });
-}
-// Defaults to the month after the latest one logged (or this month if none
-// yet), at the add-on's current monthly maintenance amount.
-function addMaintenancePayment(clientId, addOnId){
-  updateAddOnMaintenancePayments(clientId, addOnId, (list, a)=>{
-    // 30-day builds: the next cycle due date after the latest one logged
-    // (or the first unlogged cycle from the start date).
-    const defaultAmount = a.noChargeMaintenanceStipend ? (a.maintenanceAssistantFixedAmount||0) : (a.monthlyMaintenance||0);
-    if(a.maintenanceStartDate){
-      const logged = new Set(list.map(p=>p.dueDate).filter(Boolean));
-      const latest = [...logged].sort().pop();
-      let d = a.maintenanceStartDate;
-      while((latest && d <= latest) || logged.has(d)) d = addDaysYMD(d, MAINT_CYCLE_DAYS);
-      return [...list, { id:newId("maintpay"), dueDate:d, amount:defaultAmount, paid:false, paidDate:"" }];
-    }
-    const latest = list.map(p=>p.month).filter(Boolean).sort().pop();
-    let month = new Date().toISOString().slice(0,7);
-    if(latest){
-      const [y,m] = latest.split("-").map(Number);
-      month = new Date(y, m, 1).getFullYear() + "-" + String(new Date(y, m, 1).getMonth()+1).padStart(2,"0");
-    }
-    return [...list, { id:newId("maintpay"), month, amount:defaultAmount, paid:false, paidDate:"" }];
-  });
-}
-function updateMaintenancePaymentField(clientId, addOnId, paymentId, field, value){
-  updateAddOnMaintenancePayments(clientId, addOnId, list=>list.map(p=>{
-    if(p.id!==paymentId) return p;
-    const updated = { ...p, [field]: value };
-    // Same as build payments: checking Paid stamps today, unchecking clears it.
-    if(field==="paid") updated.paidDate = value ? (p.paidDate || new Date().toISOString().slice(0,10)) : "";
-    if(field==="paid" && !value) updated.paidBy = "";
-    return updated;
-  }));
-}
-function removeMaintenancePayment(clientId, addOnId, paymentId){
-  if(!confirm("Remove this month's maintenance payment?")) return;
-  updateAddOnMaintenancePayments(clientId, addOnId, list=>list.filter(p=>p.id!==paymentId));
-}
-// A build carries its payment schedule, assistant pay, maintenance log and
-// to-dos with it, so a stray OK click on a plain confirm() was too easy —
-// deleting takes typing the word "delete".
-function removeClientAddOn(clientId, addOnId){
-  const client = state.clients.find(c=>c.id===clientId);
-  if(!client) return;
-  const addOn = (client.addOns||[]).find(a=>a.id===addOnId);
-  if(!addOn) return;
-  const typed = prompt(`Delete "${addOn.label||'this add-on'}" from ${client.name}?\n\nThis also deletes its payment schedule, assistant pay, monthly maintenance log, and build to-dos. It can't be undone.\n\nType delete to confirm:`, "");
-  if(typed===null) return;
-  if(typed.trim().toLowerCase()!=="delete"){ alert('Not deleted — you need to type the word "delete" to confirm.'); return; }
-  upsert("clients", clientId, { addOns: (client.addOns||[]).filter(a=>a.id!==addOnId) });
 }
 function updateClientField(id, field, value){ upsert("clients", id, { [field]: value }); }
 // One date drives everything: setting the contract/term start date also
@@ -11634,10 +10502,7 @@ function renderTimeTracking(){
     const driveMins = state.timeEntries.filter(e=>e.assistantId===a.id && new Date(e.clockIn) >= payPeriod.start && new Date(e.clockIn) < payPeriod.end).reduce((s,e)=>s+(driveMinutesOf(e)||0),0);
     const hourlyPay = payrollAmountForAssistant(a, hrs);
     const bonus = assistantBonusAmount(a, payPeriod);
-    const buildPay = buildPayForAssistantInPeriod(a.id, payPeriod);
-    const maintPay = maintenancePayForAssistantInPeriod(a.id, payPeriod);
-    const builds = buildPay + maintPay;
-    return { payPeriod, hrs, driveMins, hourlyPay, bonus, builds, total: hourlyPay+bonus+builds };
+    return { payPeriod, hrs, driveMins, hourlyPay, bonus, total: hourlyPay+bonus };
   })() : null;
   return `
     <h2>Time Tracking</h2>
@@ -11659,12 +10524,6 @@ function renderTimeTracking(){
           <div class="stat-tile">
             <div class="stat-label">Bonus</div>
             <div class="stat-value">$${myEarnings.bonus.toFixed(2)}</div>
-            <div class="stat-sub">&nbsp;</div>
-          </div>` : ""}
-          ${myEarnings.builds>0 ? `
-          <div class="stat-tile">
-            <div class="stat-label">Builds</div>
-            <div class="stat-value">$${myEarnings.builds.toFixed(2)}</div>
             <div class="stat-sub">&nbsp;</div>
           </div>` : ""}
           <div class="stat-tile">
@@ -11825,44 +10684,6 @@ function payrollAmountForAssistant(assistant, hours){
   if(assistant.payType==="flat") return assistant.flatRatePerPeriod||0;
   return hours*(assistant.hourlyRate||0);
 }
-// Flat-fee build payouts (website builds, etc.) for an assistant — counted
-// in whichever payroll period the client's payment was actually marked
-// paid, not when the build was assigned or when work happened, since
-// that's the real point Hannah is "owed" that cut. Scans every client's
-// add-ons rather than being its own collection, since the payment data it
-// depends on already lives there.
-function buildPayForAssistantInPeriod(assistantId, period){
-  let total = 0;
-  state.clients.forEach(client=>{
-    (client.addOns||[]).forEach(a=>{
-      if(a.buildAssistantId!==assistantId) return;
-      (a.payments||[]).forEach(p=>{
-        if(!p.paid || !p.paidDate) return;
-        const paidAt = new Date(p.paidDate);
-        if(period && (paidAt < period.start || paidAt >= period.end)) return;
-        total += buildAssistantCut(a, p);
-      });
-    });
-  });
-  return Math.round(total*100)/100;
-}
-// Recurring maintenance share — same rule as build pay: counted in the
-// payroll period the month's fee was marked paid.
-function maintenancePayForAssistantInPeriod(assistantId, period){
-  let total = 0;
-  state.clients.forEach(client=>{
-    (client.addOns||[]).forEach(a=>{
-      if(a.maintenanceAssistantId!==assistantId) return;
-      (a.maintenancePayments||[]).forEach(p=>{
-        if(!p.paid || !p.paidDate) return;
-        const paidAt = new Date(p.paidDate);
-        if(period && (paidAt < period.start || paidAt >= period.end)) return;
-        total += maintenanceAssistantCut(a, p);
-      });
-    });
-  });
-  return Math.round(total*100)/100;
-}
 function payrollRateLabel(assistant){
   return assistant.payType==="flat"
     ? "$"+(assistant.flatRatePerPeriod||0).toFixed(2)+"/period (flat)"
@@ -11898,7 +10719,7 @@ function renderPayrollTool(){
   const shownAssistants = state.settings.assistants.filter(a=>{
     if(pf.assistantId!=="all") return a.id===pf.assistantId;
     if(a.active!==false) return true;
-    return payrollHoursForAssistant(a.id, period, pf.adminOnly) > 0 || buildPayForAssistantInPeriod(a.id, period) > 0 || maintenancePayForAssistantInPeriod(a.id, period) > 0;
+    return payrollHoursForAssistant(a.id, period, pf.adminOnly) > 0;
   });
   const periodLabel = PAYROLL_FILTER_PRESETS.find(([v])=>v===pf.preset)[1];
   const periodPaidKey = isPayrollPeriodPreset ? period.end.toISOString() : null;
@@ -11983,13 +10804,10 @@ function renderPayrollTool(){
       </div>
       <div class="small" style="margin-bottom:8px;">${pf.assistantId==='all' ? 'Every assistant, including any former employee still owed hours from this range.' : 'Filtered to one assistant.'} Rates are editable on the Team tab. Drive time shown below is already included in Hours and already paid/billed as part of it — it's broken out here just so you can see it at a glance, not something to add on top.</div>
       <div class="table-scroll"><table class="data-table">
-        <thead><tr><th>Assistant</th><th>Drive time</th><th>Hours</th><th>Rate</th><th>Hourly pay</th><th>Bonus</th><th>Builds</th><th>Total $ owed</th><th>Status</th></tr></thead>
+        <thead><tr><th>Assistant</th><th>Drive time</th><th>Hours</th><th>Rate</th><th>Hourly pay</th><th>Bonus</th><th>Total $ owed</th><th>Status</th></tr></thead>
         <tbody>
           ${shownAssistants.map(a=>{
             const hrs = payrollHoursForAssistant(a.id, period, pf.adminOnly);
-            const buildPay = buildPayForAssistantInPeriod(a.id, period);
-            const maintPay = maintenancePayForAssistantInPeriod(a.id, period);
-            const builds = buildPay + maintPay;
             const bonus = assistantBonusAmount(a, period);
             const hourlyPay = payrollAmountForAssistant(a,hrs);
             const active = activeEntryFor(a.id);
@@ -12003,8 +10821,7 @@ function renderPayrollTool(){
               <td>${isPayrollPeriodPreset
                 ? `<input id="bonus_tbl_${a.id}" type="number" step="1" min="0" placeholder="0" value="${bonus||''}" onchange="setAssistantBonus('${a.id}', payrollFilterPeriod(), parseFloat(this.value)||0)" style="width:80px;">`
                 : (bonus>0 ? '$'+bonus.toFixed(2) : "—")}</td>
-              <td>${builds>0 ? '$'+builds.toFixed(2)+(buildPay>0&&maintPay>0?`<div class="small">$${buildPay.toFixed(2)} build + $${maintPay.toFixed(2)} maint.</div>`:'') : "—"}</td>
-              <td style="font-weight:600;">$${(hourlyPay+bonus+builds).toFixed(2)}</td>
+              <td style="font-weight:600;">$${(hourlyPay+bonus).toFixed(2)}</td>
               <td>${active
                 ? `<span class="dot-live ${isStale(active)?'stale':''}"></span>clocked in ${entryDurationHours(active).toFixed(1)}h`
                 : `<span class="small">off the clock</span>`}</td>
@@ -12017,8 +10834,7 @@ function renderPayrollTool(){
             <td></td>
             <td>$${shownAssistants.reduce((s,a)=>s+payrollAmountForAssistant(a, payrollHoursForAssistant(a.id, period, pf.adminOnly)),0).toFixed(2)}</td>
             <td>$${shownAssistants.reduce((s,a)=>s+assistantBonusAmount(a, period),0).toFixed(2)}</td>
-            <td>$${shownAssistants.reduce((s,a)=>s+buildPayForAssistantInPeriod(a.id, period)+maintenancePayForAssistantInPeriod(a.id, period),0).toFixed(2)}</td>
-            <td>$${shownAssistants.reduce((s,a)=>s+payrollAmountForAssistant(a, payrollHoursForAssistant(a.id, period, pf.adminOnly))+assistantBonusAmount(a, period)+buildPayForAssistantInPeriod(a.id, period)+maintenancePayForAssistantInPeriod(a.id, period),0).toFixed(2)}</td>
+            <td>$${shownAssistants.reduce((s,a)=>s+payrollAmountForAssistant(a, payrollHoursForAssistant(a.id, period, pf.adminOnly))+assistantBonusAmount(a, period),0).toFixed(2)}</td>
             <td></td>
           </tr>
         </tbody>
@@ -12041,8 +10857,6 @@ function renderPayrollTool(){
         const report = buildPayrollReport(a, reportPeriod);
         const bonus = report.bonus;
         const extras = [];
-        if(report.buildPay>0) extras.push('$'+report.buildPay.toFixed(2)+' build');
-        if(report.maintenancePay>0) extras.push('$'+report.maintenancePay.toFixed(2)+' maint.');
         if(bonus>0) extras.push('$'+bonus.toFixed(2)+' bonus');
         return `
         <div class="list-item">
@@ -12121,18 +10935,6 @@ function viewClientMembership(clientId){
   state.crmSubTab = "membership";
   render();
 }
-function viewClientSoftwareBuild(clientId){
-  state.activeTab = "clients";
-  state.selectedClientId = clientId;
-  state.crmSubTab = "softwareBuild";
-  render();
-}
-// Every build with an assistant assigned, company-wide. Admin sees full
-// financials for every build (same data as the client's Software Build
-// tab, just all in one place); a Team login sees only her own assigned
-// build(s) — her phase checklist and deadlines, no dollar amounts at all.
-// This is deliberately not the normal Task Board: she isn't clocking
-// hourly for this work, so it has no place there.
 // ---- Goals tab (Director of Development + admin) ----
 // Stored in settings/access as devGoals (same place team-side writes like
 // the content calendar already go — no new collection/rules). Build counts
@@ -12285,26 +11087,6 @@ function addGoalsYear(){
   state.goalsExtraYears = [...(state.goalsExtraYears||[]), next];
   setGoalsYear(next);
 }
-// Website/software classification for goal counting. Explicit pick wins;
-// otherwise inferred from the catalog category, and a Custom Build stays
-// unset (could be either) until someone picks.
-function addOnBuildType(a){
-  if(a.buildType) return a.buildType;
-  if(a.catalogKey==="website_build" || a.catalogKey==="website_refresh") return "website";
-  if(a.category==="SOP") return "none";
-  if(a.category==="Productized Software" || a.category==="AI Integration") return "software";
-  return "";
-}
-function completedBuilds(){
-  return allClientAddOns().filter(({addOn})=>addOn.status==="Completed" && addOn.completedDate);
-}
-function countCompletedBuilds(type, start, end){
-  return completedBuilds().filter(({addOn})=>{
-    if(addOnBuildType(addOn)!==type) return false;
-    const d = parseYMD(addOn.completedDate);
-    return d >= start && d < end;
-  }).length;
-}
 function updateDevGoalItem(id, patch){
   mutateActiveGoals(g=>({ ...g, items: g.items.map(i=>i.id===id ? { ...i, ...patch } : i) }));
 }
@@ -12346,9 +11128,6 @@ function removeDevGoalItem(id){
   if(!confirm("Remove this goal?")) return;
   mutateActiveGoals(g=>({ ...g, items: g.items.filter(i=>i.id!==id) }));
 }
-function updateDevGoalTarget(q, type, value){
-  mutateActiveGoals(g=>({ ...g, targets: { ...g.targets, [q]: { ...g.targets[q], [type]: Math.max(0, parseInt(value,10)||0) } } }));
-}
 function addDevGoalWin(){
   const text = (state.devWinDraft||"").trim();
   if(!text) return;
@@ -12369,15 +11148,9 @@ function renderGoalsTab(){
   const year = g.year;
   const yStart = new Date(year,0,1), yEnd = new Date(year+1,0,1);
   const now = new Date();
-  const quarterOf = m => "Q"+(Math.floor(m/3)+1);
-  const qTotal = (q,type) => (g.targets[q]?.[type]||0)*3;
-  const yearTarget = type => ["Q1","Q2","Q3","Q4"].reduce((s,q)=>s+qTotal(q,type),0);
   const inYear = now >= yStart && now < yEnd;
-  const unclassified = completedBuilds().filter(({addOn})=>!addOnBuildType(addOn));
-  const typeLabel = { website:"Website builds", software:"Software builds" };
   const isAdmin = state.role==="admin";
   const mine = goalsOwner()==="admin";
-  const showBuilds = !mine;
   const directorName = (state.settings.assistants.find(a=>a.isDevDirector)||{}).name || "Dev Director";
   const items = section => g.items.filter(i=>i.section===section);
   const addLabel = section => /^M\d+$/.test(section) ? `+ Add goal for ${DEV_GOAL_MONTHS[+section.slice(1)-1]}` : "+ Add goal";
@@ -12412,25 +11185,14 @@ function renderGoalsTab(){
     <h2>${mine ? `My ${year} Goals` : `${year} Goals`}</h2>
     ${mine
       ? `<div class="small" style="margin-bottom:14px;">Your own goals for ${year}. Only the admin login shows this view.</div>`
-      : `<div class="small" style="margin-bottom:14px;">Director of Software Development &amp; Web Design${isAdmin ? ` · ${escHtml(directorName)}` : ''}. Build counts fill in automatically from builds marked <strong>Completed</strong> on a client's Software Build tab (yours and your team's), using their completed date and "Counts toward goals as".${inYear ? '' : ` These goals start January ${year} — counts will show from then.`}</div>`}
-    ${showBuilds && unclassified.length ? `<div class="alert warn">${unclassified.length} completed build${unclassified.length===1?' isn\'t':'s aren\'t'} counted yet — pick Website or Software under "Counts toward goals as": ${unclassified.map(({client,addOn})=>`<a href="#" onclick="viewClientSoftwareBuild('${client.id}');return false;">${escHtml(client.name)} — ${escHtml(addOn.label||'build')}</a>`).join(", ")}</div>` : ""}
+      : `<div class="small" style="margin-bottom:14px;">Director of Software Development &amp; Web Design${isAdmin ? ` · ${escHtml(directorName)}` : ''}.${inYear ? '' : ` These goals start January ${year}.`}</div>`}
     <h3 class="goals-section-title">Monthly goals</h3>
-    ${showBuilds && inYear ? `<div class="stat-row">
-      ${["website","software"].map(type=>{
-        const mStart = new Date(now.getFullYear(), now.getMonth(), 1), mEnd = new Date(now.getFullYear(), now.getMonth()+1, 1);
-        const done = countCompletedBuilds(type, mStart, mEnd), target = g.targets[quarterOf(now.getMonth())]?.[type]||0;
-        return `<div class="stat-tile"><div class="stat-label">${typeLabel[type]} — ${now.toLocaleDateString(undefined,{month:'long'})}</div><div class="stat-value">${done} <span class="small">/ ${target}</span></div>${renderGoalBar(done,target)}</div>`;
-      }).join("")}
-    </div>` : ""}
     <div class="goals-month-grid">
       ${DEV_GOAL_MONTHS.map((name,m)=>{
         const isThisMonth = now.getFullYear()===year && now.getMonth()===m;
-        const mStart = new Date(year, m, 1), mEnd = new Date(year, m+1, 1);
-        const q = quarterOf(m);
         return `
         <div class="card goals-month-card" style="${isThisMonth?'border:2px solid var(--rose);':''}">
           <div class="flex-between"><h4 style="margin:0;">${name}</h4>${isThisMonth?'<span class="badge">This month</span>':''}</div>
-          ${showBuilds ? `<div class="small" style="margin:4px 0 6px;">${["website","software"].map(type=>`${type==="website"?"Website":"Software"} ${countCompletedBuilds(type, mStart, mEnd)} / ${g.targets[q]?.[type]||0}`).join(" · ")}</div>` : `<div style="height:6px;"></div>`}
           ${checklist("M"+(m+1))}
         </div>`;
       }).join("")}
@@ -12442,26 +11204,10 @@ function renderGoalsTab(){
       return `
       <div class="card" style="${isNow?'border:2px solid var(--rose);':''}">
         <div class="flex-between"><h3 style="margin:0;">${DEV_GOALS_SECTIONS[qi][1]}</h3>${isNow?'<span class="badge">This quarter</span>':''}</div>
-        ${showBuilds ? `<div class="row" style="margin:8px 0 4px;">
-          ${["website","software"].map(type=>{
-            const done = countCompletedBuilds(type, qStart, qEnd);
-            return `<div>
-              <div class="small" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">${typeLabel[type]}: <input type="number" min="0" value="${g.targets[q]?.[type]||0}" onchange="updateDevGoalTarget('${q}','${type}',this.value)" style="width:58px;padding:2px 6px;"> per month · <strong>${done} / ${qTotal(q,type)}</strong> for the quarter</div>
-              ${renderGoalBar(done, qTotal(q,type))}
-            </div>`;
-          }).join("")}
-        </div>
-        <div class="small" style="font-weight:600;margin-top:8px;">Goals</div>` : `<div style="height:6px;"></div>`}
         ${checklist(q)}
       </div>`;
     }).join("")}
     <h3 class="goals-section-title">Annual goals</h3>
-    ${showBuilds ? `<div class="stat-row">
-      ${["website","software"].map(type=>{
-        const done = countCompletedBuilds(type, yStart, yEnd), target = yearTarget(type);
-        return `<div class="stat-tile"><div class="stat-label">${typeLabel[type]} — ${year}</div><div class="stat-value">${done} <span class="small">/ ${target}</span></div>${renderGoalBar(done,target)}</div>`;
-      }).join("")}
-    </div>` : ""}
     <div class="card">${checklist("year")}</div>
     <h3 class="goals-section-title">Personal goals</h3>
     <div class="card">${checklist("personal")}</div>
@@ -12480,56 +11226,18 @@ function renderGoalsTab(){
     </div>
   `;
 }
-function allAssignedBuilds(){
-  return allClientAddOns().filter(({addOn})=>!!addOn.buildAssistantId);
-}
-function renderBuildsTab(){
-  // seesAll = admin or the Dev Director: every build plus its finances, and
-  // the jump into the client's Software Build sub-tab (Membership stays
-  // admin-only — see renderClientCRM).
-  const seesAll = state.role==="admin" || isDevDirector();
-  const builds = seesAll ? allAssignedBuilds() : allAssignedBuilds().filter(({addOn})=>addOn.buildAssistantId===state.currentAssistant?.id);
-  return `
-    <h2>Builds</h2>
-    <div class="small" style="margin-bottom:14px;">${seesAll
-      ? "Every flat-fee build assigned to an assistant, company-wide — financials live here and on each client's Software Build tab."
-      : "Your assigned build(s) — check off to-dos as you complete them. This is separate from the Task Board since you're not clocking hourly for this work."}</div>
-    ${builds.length===0 ? `<div class="card"><div class="small">${seesAll?'No assigned builds yet — add one from a client\'s Software Build tab.':'Nothing assigned to you right now.'}</div></div>` :
-      builds.map(({client,addOn})=>{
-        const todos = addOn.buildTodos||[];
-        const doneCount = todos.filter(t=>t.done).length;
-        const totalCut = (addOn.payments||[]).reduce((s,p)=>s+buildAssistantCut(addOn,p),0);
-        const paidCut = (addOn.payments||[]).filter(p=>p.paid).reduce((s,p)=>s+buildAssistantCut(addOn,p),0);
-        return `
-        <div class="card">
-          <div class="flex-between">
-            <h3 style="margin:0;">${client.name} — ${addOn.label}</h3>
-            ${seesAll ? `<button class="secondary" onclick="viewClientSoftwareBuild('${client.id}')">Open in client profile</button>` : ""}
-          </div>
-          <div class="small" style="margin-bottom:8px;">
-            ${seesAll ? `${assistantName(addOn.buildAssistantId)} · ${addOn.buildAssistantPercent||0}% of $${(addOn.buildAssistantBasisAmount!=null?addOn.buildAssistantBasisAmount:(addOn.flatFee||0)).toFixed(0)} build cost · earned so far: $${paidCut.toFixed(2)} of $${totalCut.toFixed(2)} total` : `${todos.length?doneCount+' of '+todos.length+' to-dos complete':'No to-dos set yet — ask Kaylan to add the checklist.'}`}
-            ${addOn.buildStartDate ? ` · Day 1 was ${parseYMD(addOn.buildStartDate).toLocaleDateString()}` : ` · Day 1 (deposit received) not set yet`}
-          </div>
-          ${todos.length ? renderBuildTodoList(client.id, addOn, seesAll) : ""}
-        </div>`;
-      }).join("")}
-  `;
-}
-
 // --- Calendar tab ---
 // One month view of everything with a date on it for the signed-in
-// assistant: build to-do deadlines (Builds tab — computed live from each
-// build's Day 1, so a new build shows up here the moment it's assigned)
-// and Task Board due dates, plus their own Google Calendar if they've
-// connected it. Each layer — and each individual Google calendar — has its
-// own on/off toggle, saved on the assistant record (calendarPrefs, same
-// pattern as notifyPrefs) so it follows them to any device. The two-way
-// Google side lives in functions/index.js ("Google Calendar — per-assistant").
+// assistant: Task Board due dates, plus their own Google Calendar if
+// they've connected it. Each layer — and each individual Google calendar —
+// has its own on/off toggle, saved on the assistant record (calendarPrefs,
+// same pattern as notifyPrefs) so it follows them to any device. The
+// two-way Google side lives in functions/index.js ("Google Calendar — per-assistant").
 //
 // Admin sees deadlines for everyone (or one assistant via the filter) but
 // never anyone's Google Calendar — those stay private to each assistant.
-const DEFAULT_CALENDAR_PREFS = { builds:true, tasks:true, google:true, hiddenGoogleCalendars:[] };
-const CALENDAR_LAYER_COLORS = { builds:"#c9a3a0", tasks:"#7c93b0", google:"#8ba888" };
+const DEFAULT_CALENDAR_PREFS = { tasks:true, google:true, hiddenGoogleCalendars:[] };
+const CALENDAR_LAYER_COLORS = { tasks:"#7c93b0", google:"#8ba888" };
 function calYMD(d){ return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0"); }
 function myCalendarPrefs(){
   if(state.role==="admin"){
@@ -12568,15 +11276,6 @@ function toggleGoogleSubCalendar(index, on){
 // keep in sync on this side. assistantId null = everyone (admin).
 function calendarDeadlineItems(assistantId){
   const items = [];
-  allAssignedBuilds().forEach(({client, addOn})=>{
-    if(assistantId && addOn.buildAssistantId!==assistantId) return;
-    (addOn.buildTodos||[]).forEach(t=>{
-      const due = buildTodoDueDate(addOn, t);
-      if(!due) return;
-      items.push({ kind:"builds", date:calYMD(due), title:t.text, sub:`${client.name} — ${addOn.label}`, done:!!t.done,
-        who:[addOn.buildAssistantId], open:`openBuildFromCalendar('${client.id}')` });
-    });
-  });
   state.tasks.forEach(t=>{
     if(!t.dueDate) return;
     if(assistantId && !(t.assignees||[]).includes(assistantId)) return;
@@ -12586,13 +11285,6 @@ function calendarDeadlineItems(assistantId){
       who:t.assignees||[], open:`openTaskEditor('${t.id}',null)` });
   });
   return items;
-}
-function buildsMissingDayOne(assistantId){
-  return allAssignedBuilds().filter(({addOn})=>(!assistantId || addOn.buildAssistantId===assistantId) && !addOn.buildStartDate && (addOn.buildTodos||[]).length);
-}
-function openBuildFromCalendar(clientId){
-  if(state.role==="admin" && typeof viewClientSoftwareBuild==="function") viewClientSoftwareBuild(clientId);
-  else setTab("builds");
 }
 
 // Google events, expanded to one entry per day they cover.
@@ -12933,7 +11625,6 @@ function renderCalendarTab(){
   const selectedItems = byDay[state.calSelectedDay] || [];
   const in14 = calYMD(new Date(Date.now()+14*86400000));
   const upcoming = sortCalendarItems(items.filter(it=>it.kind!=="google" && !it.done && it.date<=in14));
-  const missing = prefs.builds ? buildsMissingDayOne(ownerId||null) : [];
   const monthLabel = first.toLocaleDateString([], { month:"long", year:"numeric" });
   const selectedLabel = parseYMD(state.calSelectedDay).toLocaleDateString([], { weekday:"long", month:"long", day:"numeric" });
   const assistants = (state.settings.assistants||[]).filter(a=>a.active!==false);
@@ -12944,13 +11635,12 @@ function renderCalendarTab(){
   return `
     <h2>Calendar</h2>
     <div class="small" style="margin-bottom:14px;">${isAdmin
-      ? "Every build to-do deadline and Task Board due date, updated automatically as builds and tasks change. Each assistant's Google Calendar stays private to them."
-      : "Your build deadlines and task due dates, updated automatically as builds and tasks change — plus your Google Calendar if you connect it. Use the switches to hide any of them."}</div>
+      ? "Every Task Board due date, updated automatically as tasks change. Each assistant's Google Calendar stays private to them."
+      : "Your task due dates, updated automatically as tasks change — plus your Google Calendar if you connect it. Use the switches to hide any of them."}</div>
 
     <div class="card">
       <div class="dlcal-toggles">
         <span class="small" style="font-weight:600;">Show:</span>
-        ${layerToggle("builds","Builds")}
         ${layerToggle("tasks","Tasks")}
         ${googleAllowed ? layerToggle("google","Google Calendar") : ""}
         ${isAdmin ? `<label style="margin-left:auto;">For
@@ -12994,8 +11684,7 @@ function renderCalendarTab(){
       </div>
       <div class="card">
         <h3>Overdue &amp; due in the next 2 weeks</h3>
-        ${upcoming.length ? upcoming.map(it=>`<div class="small" style="margin-top:6px;">${parseYMD(it.date).toLocaleDateString([], { weekday:"short", month:"short", day:"numeric" })}</div>${renderCalendarItemRow(it, todayKey, isAdmin && !ownerId)}`).join("") : `<div class="small">No open deadlines in the next two weeks${prefs.builds||prefs.tasks?"":" (Builds and Tasks are both switched off above)"}.</div>`}
-        ${missing.length ? `<div class="small" style="margin-top:10px;">${missing.length===1?"1 build doesn't":`${missing.length} builds don't`} have a Day 1 date yet, so ${missing.length===1?"its":"their"} deadlines can't go on the calendar: ${missing.map(({client,addOn})=>escHtml(`${client.name} — ${addOn.label}`)).join(", ")}.</div>` : ""}
+        ${upcoming.length ? upcoming.map(it=>`<div class="small" style="margin-top:6px;">${parseYMD(it.date).toLocaleDateString([], { weekday:"short", month:"short", day:"numeric" })}</div>${renderCalendarItemRow(it, todayKey, isAdmin && !ownerId)}`).join("") : `<div class="small">No open deadlines in the next two weeks${prefs.tasks?"":" (Tasks is switched off above)"}.</div>`}
       </div>
     </div>
   `;
@@ -14048,7 +12737,7 @@ function renderAssistantRow(a){
             <input type="checkbox" ${a.isDevDirector?'checked':''} onchange="updateAssistantField('${a.id}','isDevDirector',this.checked)">
             Director of Development
           </label>
-          <label style="display:flex;align-items:center;gap:8px;font-size:13px;" title="Lets ${escHtml(a.name||'them')} connect their own Claude account to their own tasks, builds, goals and deadlines (nothing else). Turning this off cuts off an existing connection right away.">
+          <label style="display:flex;align-items:center;gap:8px;font-size:13px;" title="Lets ${escHtml(a.name||'them')} connect their own Claude account to their own tasks, goals and deadlines (nothing else). Turning this off cuts off an existing connection right away.">
             <input type="checkbox" ${a.claudeConnectorEnabled?'checked':''} onchange="updateAssistantField('${a.id}','claudeConnectorEnabled',this.checked)">
             Claude connector
           </label>
@@ -14191,25 +12880,17 @@ function archiveEmployee(id){
   const a = state.settings.assistants.find(x=>x.id===id);
   if(!a) return;
   // Best-effort "are they actually paid out" check — flags any payroll
-  // period they have hours or build-cut pay in that hasn't been marked
-  // paid on the Payroll tab yet. Not a hard block (a period can be paid
-  // some other way without ever getting marked here), just an informed
-  // warning before archiving someone who might still be owed money.
+  // period they have hours in that hasn't been marked paid on the Payroll
+  // tab yet. Not a hard block (a period can be paid some other way without
+  // ever getting marked here), just an informed warning before archiving
+  // someone who might still be owed money.
   const periodKeys = new Set();
   state.timeEntries.filter(e=>e.assistantId===id).forEach(e=>{
     periodKeys.add(currentPayrollPeriod(new Date(e.clockIn)).end.toISOString());
   });
-  state.clients.forEach(client=>{
-    (client.addOns||[]).forEach(addOn=>{
-      if(addOn.buildAssistantId!==id) return;
-      (addOn.payments||[]).forEach(p=>{
-        if(p.paid && p.paidDate) periodKeys.add(currentPayrollPeriod(new Date(p.paidDate)).end.toISOString());
-      });
-    });
-  });
   const paidSet = new Set(state.settings.paidPayrollPeriods||[]);
   const unpaidCount = [...periodKeys].filter(k=>!paidSet.has(k)).length;
-  const warning = unpaidCount ? `Heads up — ${a.name} has ${unpaidCount} payroll period(s) with hours or build pay not yet marked paid on the Payroll tab. ` : "";
+  const warning = unpaidCount ? `Heads up — ${a.name} has ${unpaidCount} payroll period(s) with hours not yet marked paid on the Payroll tab. ` : "";
   if(!confirm(`${warning}Archive ${a.name}? This hides them from the dashboard and every picker/dropdown going forward. Their real name still shows on all their past hours, tasks, and comments — nothing is deleted.`)) return;
   state.settings.assistants = state.settings.assistants.map(x=>x.id===id?{...x, archived:true}:x);
   upsert("settings","access", { assistants: state.settings.assistants });
@@ -15358,22 +14039,6 @@ function renderClientPortal(){
         ${!isSigned ? `
         <div class="alert warn">Please review and sign your Service Agreement below to unlock the rest of your portal — requests, hours, task updates, and everything else become available once it's signed.</div>
         ` : ""}
-        ${isSigned && show("buildProgress") ? (()=>{
-          const myBuild = (client.addOns||[]).find(a=>a.buildAssistantId && (a.buildTodos||[]).length);
-          if(!myBuild) return "";
-          const todos = myBuild.buildTodos;
-          const phases = [];
-          todos.forEach(t=>{ if(!phases.includes(t.phase)) phases.push(t.phase); });
-          const currentPhase = phases.find(p=>todos.some(t=>t.phase===p && !t.done)) || "Complete";
-          const doneCount = todos.filter(t=>t.done).length;
-          const pct = todos.length ? Math.round(doneCount/todos.length*100) : 0;
-          return `
-          <div class="card">
-            <h3>${escHtml(myBuild.label)} — Progress</h3>
-            <div class="small" style="margin-bottom:8px;">Current phase: <strong>${currentPhase==='Complete'?'Complete — ready to launch!':currentPhase}</strong> &middot; ${doneCount} of ${todos.length} steps complete</div>
-            <div class="progress-bar"><div style="width:${pct}%;"></div></div>
-          </div>`;
-        })() : ""}
         ${isSigned && show("requests") ? `
         <div class="card">
           <h3>Request help with something</h3>

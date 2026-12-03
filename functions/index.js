@@ -1321,19 +1321,6 @@ async function desiredDeadlineEvents(assistantId) {
   const clientsById = {};
   clientsSnap.forEach((d) => { clientsById[d.id] = d.data(); });
   const out = new Map();
-  Object.entries(clientsById).forEach(([clientId, client]) => {
-    (client.addOns || []).forEach((a) => {
-      if (a.buildAssistantId !== assistantId || !YMD_RE.test(String(a.buildStartDate || "").slice(0, 10))) return;
-      (a.buildTodos || []).forEach((t) => {
-        if (t.done || t.dueDayOffset == null || isNaN(Number(t.dueDayOffset))) return;
-        out.set(`build:${clientId}:${a.id}:${t.id}`, {
-          date: addDaysYMD(a.buildStartDate, Number(t.dueDayOffset)),
-          summary: `${t.text || "Build to-do"} — ${client.name || "Client"} (${a.label || "Build"})`,
-          description: `Build to-do${t.phase ? ` (${t.phase})` : ""} from TMC Ops. Check it off in the Builds tab — this calendar updates automatically.`,
-        });
-      });
-    });
-  });
   tasksSnap.forEach((doc) => {
     const t = doc.data();
     const due = String(t.dueDate || "").slice(0, 10);
@@ -1472,22 +1459,13 @@ exports.syncCalendarOnTaskWrite = onDocumentWritten("tasks/{taskId}", async (eve
 exports.syncCalendarOnClientWrite = onDocumentWritten("clients/{clientId}", async (event) => {
   const before = event.data.before.exists ? event.data.before.data() : null;
   const after = event.data.after.exists ? event.data.after.data() : null;
-  const builds = (c) => JSON.stringify(((c && c.addOns) || []).filter((a) => a.buildAssistantId).map((a) => ({
-    id: a.id, label: a.label || "", who: a.buildAssistantId, start: a.buildStartDate || "",
-    todos: (a.buildTodos || []).map((t) => [t.id, t.text, t.phase, t.dueDayOffset, !!t.done]),
-  })));
   const header = (c) => JSON.stringify(c ? [c.name || "", c.clientStatus || ""] : null);
-  const buildsChanged = builds(before) !== builds(after);
-  const headerChanged = header(before) !== header(after);
-  if (!buildsChanged && !headerChanged) return;
+  if (header(before) === header(after)) return;
+  // The client's name is in task event titles, and an inactive client's
+  // tasks drop off — so resync everyone with a dated task for it.
   const ids = new Set();
-  [before, after].forEach((c) => ((c && c.addOns) || []).forEach((a) => { if (a.buildAssistantId) ids.add(a.buildAssistantId); }));
-  if (headerChanged) {
-    // The client's name is in task event titles, and an inactive client's
-    // tasks drop off — so resync everyone with a dated task for it too.
-    const tasks = await admin.firestore().collection("tasks").where("clientId", "==", event.params.clientId).get();
-    tasks.forEach((d) => { const t = d.data(); if (t.dueDate) (t.assignees || []).forEach((id) => ids.add(id)); });
-  }
+  const tasks = await admin.firestore().collection("tasks").where("clientId", "==", event.params.clientId).get();
+  tasks.forEach((d) => { const t = d.data(); if (t.dueDate) (t.assignees || []).forEach((id) => ids.add(id)); });
   await syncConnectedAssistants(ids);
 });
 
