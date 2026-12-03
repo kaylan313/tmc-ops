@@ -9165,7 +9165,7 @@ function renderClientProfile(client){
     profile: `
       ${renderClientAssignedAssistantsCard(client)}
       ${renderClientOnboardingChecklist(client)}
-      ${state.role==="admin" ? renderProfileSection("sectionSettings", "Customize sections for this client", customizeBody) : ""}
+      ${state.role==="admin"||state.role==="team" ? renderProfileSection("sectionSettings", "Customize sections for this client", customizeBody) : ""}
       ${hidden("visit") ? "" : renderProfileSection("visit", "1. Client & Visit Details", visitBody)}
       ${!showHome||hidden("home") ? "" : renderProfileSection("home", "2. Home Onboarding", homeBody)}
       ${!showBusiness||hidden("business") ? "" : renderProfileSection("business", "3. Business Onboarding", businessBody)}
