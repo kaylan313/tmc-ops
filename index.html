@@ -1918,35 +1918,6 @@ function overageFor(client){
   const overHours = Math.max(0, used - pkg);
   return { overHours, amount: overHours * OVERAGE_RATE };
 }
-// Period-scoped version of overageFor() — that one always reads the
-// client's CURRENT billing period (via hoursUsed()/effectivePackageHours()
-// with no period arg), which is correct for live views but silently wrong
-// for a report about a past month once "today" has moved into a later
-// period: it would overage-charge based on THIS period's usage instead of
-// the one actually being reported on. Used by appPayrollMarginForLastMonth().
-function overageForInPeriod(client, period){
-  const used = hoursForClientInPeriod(client.id, period);
-  const pkg = effectivePackageHours(client, period);
-  const overHours = Math.max(0, used - pkg);
-  return { overHours, amount: overHours * OVERAGE_RATE };
-}
-// Was this client still active as of the GIVEN period, not just right now?
-// clientStatus/cancelledDate only ever reflect current reality, so a client
-// who cancelled sometime after a past period ended would otherwise silently
-// vanish from that period's revenue the moment they cancel — even though
-// they were paying throughout the actual month being reported on. No
-// cancelledDate recorded fails open (counts as active) rather than
-// silently dropping real revenue over a missing date.
-function wasClientActiveDuring(client, period){
-  // A client who signed up AFTER the period ended (e.g. started in October)
-  // has no business counting toward September's revenue — this check was
-  // missing entirely, so every brand-new client since the reported month
-  // was silently adding their full monthly price on top of real revenue.
-  if(client.termStartDate && parseYMD(client.termStartDate) >= period.end) return false;
-  if(!client.clientStatus || client.clientStatus==="active") return true;
-  if(!client.cancelledDate) return true;
-  return parseYMD(client.cancelledDate) >= period.start;
-}
 
 // ---- 8b. Payroll period + dashboard helpers ----
 // Payroll runs semi-monthly: the 1st–14th, and the 15th–end of month.
@@ -3896,6 +3867,17 @@ function canLogOutreach(){
 function canManageRenewalContracts(){
   return state.role==="admin" || !!(state.currentAssistant && state.currentAssistant.isDocsLead);
 }
+// Who should even SEE the Touchpoints / Renewals Board tabs — built for
+// Tori (outreach) and Heidi (contract/payment) specifically, per both
+// tabs' own on-page descriptions, so it's canLogOutreach() OR
+// canManageRenewalContracts(), not just one. Everyone else on the team
+// (no Ops/Docs Lead flag) never sees either tab in their nav at all —
+// the actual bug this fixed: both tabs already gated their ACTIONS this
+// way internally, but the outer tab dispatch and team nav list still
+// required full admin, so Tori/Heidi could never reach them to begin with.
+function canSeeRenewalWork(){
+  return canLogOutreach() || canManageRenewalContracts();
+}
 function logTouchpointContact(clientId, touchpointId, method){
   if(!canLogOutreach()){ alert("Only the Operations Lead (or admin) can log outreach."); return; }
   const client = state.clients.find(c=>c.id===clientId);
@@ -4196,6 +4178,15 @@ function tryAdminLogin(code){
   if(FIREBASE_AVAILABLE && FIREBASE_CONFIGURED && !state.settingsReady){ alert(notReadyMessage()); return; }
   if(code === state.settings.adminPasscode){
     state.role = "admin"; state.view = "app"; state.activeTab="dashboard";
+    // Lets the admin login also show a personal task list/clock-in (the
+    // "My Tasks" tab) without a second Team Member login — state.role stays
+    // "admin" so every admin-only screen is unaffected, this only gives
+    // renderTeamDashboard() (and anything else keyed off currentAssistant,
+    // like the Kanban "only mine" filter) something to point at. Set via
+    // the Team tab; does nothing until an owner assistant is picked there.
+    if(state.settings.ownerAssistantId){
+      state.currentAssistant = state.settings.assistants.find(a=>a.id===state.settings.ownerAssistantId) || null;
+    }
     subscribeAppData(); render();
   } else alert("Incorrect passcode.");
 }
@@ -4935,12 +4926,16 @@ function renderAppShell(){
     ? [{ label:null, tabs:[["content","Content Calendar"],["tmcBrain","TMC Brain"],["techSupport","Tech Support"]] }]
     : state.role==="admin"
     ? [
-        { label:"Work", tabs:[["dashboard","Dashboard"],["tmcBrain","TMC Brain"],["clients","Clients"],["kanban","Task Board"],["calendar","Calendar"],["time","Time Tracking"],["vendorTickets","Vendor Requests"],["touchpoints","Touchpoints"]] },
+        { label:"Work", tabs:[["dashboard","Dashboard"],
+          ...(state.settings.ownerAssistantId ? [["myTasks","My Tasks"]] : []),
+          ["tmcBrain","TMC Brain"],["clients","Clients"],["kanban","Task Board"],["calendar","Calendar"],["time","Time Tracking"],["vendorTickets","Vendor Requests"],["touchpoints","Touchpoints"]] },
         { label:"Money", tabs:[["payroll","Payroll"],["reports","Reports"],["renewals","Renewals"],["renewalsBoard","Renewals Board"],["cardPurchases","Card Purchases"]] },
         { label:"Growth", tabs:[["leads","Lead Organizer"],["vendors","Vendors"],["scorecard","Scorecard"],["content","Content Calendar"]] },
         { label:"Team", tabs:[["onboarding","Onboarding"],["team","Team"],["orgchart","Org Chart"],["goals","Goals"],["techSupport","Tech Support"]] }
       ]
-    : [{ label:null, tabs:[["dashboard","Dashboard"],["tmcBrain","TMC Brain"],["clients","Clients"],["kanban","Task Board"],["calendar","Calendar"],["time","Time Tracking"],["vendors","Vendors"],["vendorTickets","Vendor Requests"],["team","Team"],["onboarding","Onboarding"],
+    : [{ label:null, tabs:[["dashboard","Dashboard"],["tmcBrain","TMC Brain"],["clients","Clients"],["kanban","Task Board"],["calendar","Calendar"],["time","Time Tracking"],["vendors","Vendors"],["vendorTickets","Vendor Requests"],
+       ...(canSeeRenewalWork() ? [["touchpoints","Touchpoints"],["renewalsBoard","Renewals Board"]] : []),
+       ["team","Team"],["onboarding","Onboarding"],
        ...(isDevDirector() ? [["goals","Goals"]] : []), ["techSupport","Tech Support"]] }];
 
   app.innerHTML = `
@@ -4987,18 +4982,19 @@ function setTab(t){
 function renderMain(){
   switch(state.activeTab){
     case "dashboard": return renderDashboard();
+    case "myTasks": return state.role==="admin" ? renderMyTasksTab() : "";
     case "clients": return state.selectedClientId ? renderClientCRM(state.selectedClientId) : renderClientsList();
     case "kanban": return renderKanban();
     case "time": return renderTimeTracking();
     case "payroll": return state.role==="admin" ? renderPayrollTool() : "";
     case "reports": return state.role==="admin" ? renderReportsTab() : "";
     case "renewals": return state.role==="admin" ? renderRenewalsTab() : "";
-    case "renewalsBoard": return state.role==="admin" ? renderRenewalsBoardTab() : "";
+    case "renewalsBoard": return canSeeRenewalWork() ? renderRenewalsBoardTab() : "";
     case "content": return (state.role==="admin" || (state.currentAssistant && state.currentAssistant.isContentCreator)) ? renderContentCalendarTab() : "";
     case "leads": return state.role==="admin" ? renderLeadOrganizerTab() : "";
     case "vendors": return renderVendorsTab();
     case "vendorTickets": return renderVendorTicketsTab();
-    case "touchpoints": return state.role==="admin" ? renderTouchpointsTab() : "";
+    case "touchpoints": return canSeeRenewalWork() ? renderTouchpointsTab() : "";
     case "cardPurchases": return state.role==="admin" ? renderCardPurchasesTab() : "";
     case "calendar": return (state.role==="admin" || state.role==="team") ? renderCalendarTab() : "";
     case "goals": return (state.role==="admin" || isDevDirector()) ? renderGoalsTab() : "";
@@ -6462,28 +6458,6 @@ const SCORECARD_GOAL_METRICS = [
 // MONTH-TO-DATE summary (qbMonthSummary), everything else (active clients,
 // MRR, overdue tasks, etc.) uses the same live snapshot the weekly table
 // above shows, since those are "right now" counts, not a weekly/monthly flow.
-// Sales and payroll for the most recently CLOSED calendar month, computed
-// straight from the app's own records. Revenue uses monthlyEquivalentPrice
-// (the client's package price converted to a flat monthly figure, same
-// helper the Scorecard's own MRR number already uses) plus overage, NOT
-// expectedRevenuePerPayrollPeriod's half-month proration — clients renew
-// on all kinds of different days, not aligned to payroll cutoffs, so a
-// half-month window caught a lopsided slice of whoever's renewal happened
-// to fall in it. A full month is long enough that every client's renewal
-// lands inside it exactly once. Payroll is actual hours clocked across
-// that same full month × each assistant's real rate. Both are more
-// accurate than QuickBooks' own Income/Payroll for this specific ratio,
-// since the app knows every client's package/overage and every
-// assistant's clocked hours exactly, while QuickBooks only reflects
-// whatever's been invoiced/run there (which lags and can miss overage
-// billed separately).
-function appPayrollMarginForLastMonth(){
-  const period = previousCalendarMonthRange();
-  const activeClients = state.clients.filter(c=>c.id!==INTERNAL_CLIENT_ID && wasClientActiveDuring(c, period));
-  const revenue = activeClients.reduce((s,c)=>s+monthlyEquivalentPrice(c)+overageForInPeriod(c, period).amount,0);
-  const payroll = state.settings.assistants.reduce((s,a)=>s+payrollAmountForAssistant(a, hoursInPeriod(state.timeEntries.filter(e=>e.assistantId===a.id), period)),0);
-  return { period, revenue, payroll, marginPct: payrollMarginPct(revenue, payroll) };
-}
 // What TMC actually makes off vendor-facilitated services (handyman, etc.)
 // — invisible anywhere else, since QuickBooks only sees the marked-up
 // client charge and the vendor payout as two generic, unconnected
@@ -6553,12 +6527,83 @@ function renderScorecardGoalRow(goal){
     </div>
   `;
 }
+// Gross Revenue card — a single filterable QuickBooks P&L lookup (any
+// calendar month, not just "this month"/"last month" as two fixed cards),
+// so comparing against a prior month is just picking it from the dropdown
+// instead of two hardcoded cards that could never show the same month twice.
+// Keyed/cached per month so flipping back to one already looked at this
+// visit doesn't re-fetch; the current (in-progress) month alone is treated
+// as stale after 5 minutes since its numbers are still moving.
+function scorecardRevenueMonthOptions(){
+  const opts = [];
+  const now = new Date();
+  for(let i=0;i<13;i++){
+    const d = new Date(now.getFullYear(), now.getMonth()-i, 1);
+    const key = currentMonthKey(d);
+    const label = i===0 ? "This month (so far)" : i===1 ? "Last month" : d.toLocaleDateString('en-US',{month:'long',year:'numeric'});
+    opts.push([key,label]);
+  }
+  return opts;
+}
+function scorecardRevenuePeriodForKey(key){
+  const [y,m] = key.split("-").map(Number);
+  const isCurrentMonth = key===currentMonthKey();
+  const start = new Date(y, m-1, 1);
+  const end = isCurrentMonth ? new Date() : new Date(y, m, 1);
+  return { start, end, isCurrentMonth };
+}
+function fetchScorecardRevenueSummaryIfStale(){
+  if(!fns || state.qbCustomFetchInFlight) return;
+  const key = state.scorecardRevenuePeriodKey || currentMonthKey();
+  if(!state.qbCustomSummaryCache) state.qbCustomSummaryCache = {};
+  const cache = state.qbCustomSummaryCache;
+  const cached = cache[key];
+  const isCurrentMonth = key===currentMonthKey();
+  if(cached && (!isCurrentMonth || Date.now()-cached.fetchedAt < 5*60*1000)) return;
+  state.qbCustomFetchInFlight = true;
+  const period = scorecardRevenuePeriodForKey(key);
+  const endForQuery = period.isCurrentMonth ? new Date() : new Date(period.end.getTime()-1);
+  withTimeout(fns.httpsCallable("getQuickBooksSummary")({
+    startDate: toLocalDateInputValue(period.start),
+    endDate: toLocalDateInputValue(endForQuery)
+  }), 20000, "Scorecard revenue fetch")
+    .then(({data})=>{
+      cache[key] = { connected: !!data.connected, reauthRequired: !!data.reauthRequired, data: data.connected ? data : null, fetchedAt: Date.now() };
+      state.qbCustomFetchInFlight = false;
+      render();
+    })
+    .catch(err=>{
+      console.warn("Scorecard revenue fetch failed:", err);
+      state.qbCustomFetchInFlight = false;
+    });
+}
+function setScorecardRevenuePeriod(key){
+  state.scorecardRevenuePeriodKey = key;
+  render();
+  fetchScorecardRevenueSummaryIfStale();
+}
+// Per-assistant version of the Payroll tab's "Client hours: paid for vs.
+// clocked" table — rolls up every active client assigned to that assistant
+// instead of showing one row per client, so a workload imbalance (running
+// hot or light against what their own client load should take) shows up
+// per person instead of needing to add it up by hand. Same "paid for" idea
+// (package hours prorated to a half-month) and same pay-period cadence.
+function assistantHourRows(){
+  const period = currentPayrollPeriod();
+  const activeClients = state.clients.filter(c=>c.id!==INTERNAL_CLIENT_ID && (!c.clientStatus||c.clientStatus==="active"));
+  return state.settings.assistants.filter(a=>a.active!==false).map(a=>{
+    const expected = activeClients.filter(c=>(c.assistantIds||[]).includes(a.id)).reduce((s,c)=>s+expectedHoursPerPayrollPeriod(c),0);
+    const actual = payrollHoursForAssistant(a.id, period, false);
+    return { assistant:a, expected, actual, variance: actual-expected };
+  }).filter(r=>r.expected>0 || r.actual>0).sort((a,b)=>Math.abs(b.variance)-Math.abs(a.variance));
+}
 function renderScorecardTab(){
   ensureCurrentScorecardSnapshot();
   ensureCurrentScorecardPeriodSnapshot();
   fetchQuickBooksSummaryIfStale();
   fetchQuickBooksMonthSummaryIfStale();
   fetchQuickBooksLastMonthSummaryIfStale();
+  fetchScorecardRevenueSummaryIfStale();
   fetchGmailConnectionStatusIfStale();
   const history = (state.settings.scorecardHistory||[]).slice().sort((a,b)=> b.weekStart < a.weekStart ? -1 : 1).slice(0,12);
   // Operations is payroll/capacity work this company actually runs on a
@@ -6632,96 +6677,51 @@ function renderScorecardTab(){
       </table></div>
     </div>
     ${(()=>{
-      const ms = state.qbMonthSummary;
-      const ps = state.qbLastMonthSummary;
-      const { period, revenue:appRevenue, payroll:appPayroll } = appPayrollMarginForLastMonth();
-      const qbMargin = ps ? payrollMarginPct(ps.income, ps.payroll) : null;
-      const overTarget = qbMargin!=null && qbMargin>=PAYROLL_MARGIN_TARGET;
       const monthLabel = new Date().toLocaleDateString('en-US',{month:'long',year:'numeric'});
-      const periodLabel = formatPeriodRange(period);
       const goals = (state.settings.scorecardGoals||[]).filter(g=>g.monthKey===currentMonthKey());
+      const revenueKey = state.scorecardRevenuePeriodKey || currentMonthKey();
+      const revenueEntry = (state.qbCustomSummaryCache||{})[revenueKey];
+      const rd = revenueEntry && revenueEntry.data;
+      const margin = rd ? payrollMarginPct(rd.income, rd.payroll) : null;
+      const overTarget = margin!=null && margin>=PAYROLL_MARGIN_TARGET;
+      const hourRows = assistantHourRows();
       return `
     <div class="card">
-      <h3 style="margin:0;">This Month — ${monthLabel}</h3>
-      <div class="small" style="margin:4px 0 10px;">QuickBooks month-to-date — separate from the weekly columns above, refreshed automatically while this tab is open.</div>
+      <div class="flex-between">
+        <h3 style="margin:0;">Gross Revenue</h3>
+        <select onchange="setScorecardRevenuePeriod(this.value)">
+          ${scorecardRevenueMonthOptions().map(([k,label])=>`<option value="${k}" ${revenueKey===k?'selected':''}>${label}</option>`).join("")}
+        </select>
+      </div>
+      <div class="small" style="margin:4px 0 10px;">Pulled directly from your QuickBooks Profit &amp; Loss, cash-basis — pick a month above to compare it against another.</div>
+      ${!state.qbConnected ? `<div class="small">Connect QuickBooks above to see real numbers.</div>` : !revenueEntry ? `<div class="small">Loading…</div>` : !rd ? `<div class="small">No data for this month.</div>` : `
       <div class="stat-row">
         <div class="stat-tile">
-          <div class="stat-label">Income</div>
-          <div class="stat-value">${ms?'$'+Math.round(ms.income).toLocaleString():'—'}</div>
-        </div>
-        <div class="stat-tile">
-          <div class="stat-label">Gross Profit</div>
-          <div class="stat-value">${ms?'$'+Math.round(ms.grossProfit).toLocaleString():'—'}</div>
+          <div class="stat-label">Gross Revenue</div>
+          <div class="stat-value">$${Math.round(rd.income).toLocaleString()}</div>
         </div>
         <div class="stat-tile">
           <div class="stat-label">Expenses</div>
-          <div class="stat-value">${ms?'$'+Math.round(ms.expenses).toLocaleString():'—'}</div>
+          <div class="stat-value">$${Math.round(rd.expenses).toLocaleString()}</div>
+          <div class="stat-sub">includes payroll of $${Math.round(rd.payroll).toLocaleString()}</div>
         </div>
-      </div>
-      ${!state.qbConnected ? `<div class="small" style="margin-top:8px;">Connect QuickBooks above to see this month's real numbers.</div>` : ""}
-    </div>
-    <div class="card">
-      <h3 style="margin:0;">Last Month — Matches QuickBooks</h3>
-      <div class="small" style="margin:4px 0 10px;">${periodLabel} — pulled directly from your QuickBooks Profit &amp; Loss, same cash-basis accounting method and date range you'd get printing it yourself. This is the official number — not an app estimate.</div>
-      <div class="stat-row">
-        <div class="stat-tile">
-          <div class="stat-label">Revenue</div>
-          <div class="stat-value">${ps?'$'+Math.round(ps.income).toLocaleString():'—'}</div>
-          <div class="stat-sub">all income accounts combined</div>
-        </div>
-        <div class="stat-tile">
-          <div class="stat-label">Vendor/Contractor Costs</div>
-          <div class="stat-value">${ps?'$'+Math.round(ps.cogs).toLocaleString():'—'}</div>
-          <div class="stat-sub">what you pay vendors for client jobs, before your markup</div>
-        </div>
-        <div class="stat-tile">
-          <div class="stat-label">Gross Profit</div>
-          <div class="stat-value">${ps?'$'+Math.round(ps.grossProfit).toLocaleString():'—'}</div>
-        </div>
-      </div>
-      <div class="stat-row" style="margin-top:10px;">
-        <div class="stat-tile">
-          <div class="stat-label">Operating Expenses</div>
-          <div class="stat-value">${ps?'$'+Math.round(ps.expenses).toLocaleString():'—'}</div>
-          <div class="stat-sub">includes payroll of ${ps?'$'+Math.round(ps.payroll).toLocaleString():'—'} — not subtracted again below</div>
-        </div>
-        <div class="stat-tile">
-          <div class="stat-label">Other Expenses</div>
-          <div class="stat-value">${ps?'$'+Math.round(ps.otherExpense).toLocaleString():'—'}</div>
-        </div>
-        <div class="stat-tile ${ps && ps.netProfit<0?'status-danger':''}">
-          <div class="stat-label">Net Profit</div>
-          <div class="stat-value">${ps?'$'+Math.round(ps.netProfit).toLocaleString():'—'}</div>
-          <div class="stat-sub">revenue &minus; vendor/contractor costs &minus; operating expenses &minus; other expenses</div>
-        </div>
-      </div>
-      <div class="stat-row" style="margin-top:10px;">
-        <div class="stat-tile ${overTarget?'status-danger':qbMargin!=null && qbMargin>=PAYROLL_MARGIN_TARGET-5?'status-warn':''}">
+        <div class="stat-tile ${overTarget?'status-danger':margin!=null && margin>=PAYROLL_MARGIN_TARGET-5?'status-warn':''}">
           <div class="stat-label">Payroll Margin</div>
-          <div class="stat-value">${qbMargin!=null?qbMargin.toFixed(1)+'%':'—'}</div>
-          <div class="stat-sub">QuickBooks payroll ÷ QuickBooks revenue — target: stay under ${PAYROLL_MARGIN_TARGET}%${overTarget?' — over target':''}</div>
+          <div class="stat-value">${margin!=null?margin.toFixed(1)+'%':'—'}</div>
+          <div class="stat-sub">payroll &divide; revenue — target: stay under ${PAYROLL_MARGIN_TARGET}%${overTarget?' — over target':''}</div>
         </div>
-      </div>
-      ${!state.qbConnected ? `<div class="small" style="margin-top:8px;">Connect QuickBooks above to see last month's real numbers.</div>` : ""}
+      </div>`}
     </div>
     <div class="card">
-      <h3 style="margin:0;">Operational Tracking — Last Month (estimates)</h3>
-      <div class="small" style="margin:4px 0 10px;">${periodLabel} — the app's own planning numbers: every client's current package price + overage, and every assistant's clocked hours × rate. Useful for capacity/client-profitability planning, but these are estimates, not official financials — they won't always match the QuickBooks numbers above (e.g. a client's price changed since last month isn't reflected here) and are never added into Net Profit.</div>
-      <div class="stat-row">
-        <div class="stat-tile">
-          <div class="stat-label">Estimated sales (incl. overage)</div>
-          <div class="stat-value">$${Math.round(appRevenue).toLocaleString()}</div>
-        </div>
-        <div class="stat-tile">
-          <div class="stat-label">Estimated labor cost (hours &times; rate)</div>
-          <div class="stat-value">$${Math.round(appPayroll).toLocaleString()}</div>
-        </div>
-        <div class="stat-tile ${(appRevenue-appPayroll)<0?'status-danger':''}">
-          <div class="stat-label">Estimated margin</div>
-          <div class="stat-value">$${Math.round(appRevenue-appPayroll).toLocaleString()}</div>
-          <div class="stat-sub">sales &minus; labor cost (doesn't include vendor/add-on/other costs below)</div>
-        </div>
-      </div>
+      <h3 style="margin:0;">Assistant Hours — Paid For vs. Clocked</h3>
+      <div class="small" style="margin:4px 0 10px;">${formatPeriodRange(currentPayrollPeriod())} — "Paid for" rolls up the packages of every active client assigned to that assistant (prorated to a half-month), same idea as the per-client version on the Payroll tab, grouped by assistant instead.</div>
+      ${hourRows.length ? `
+      <div class="table-scroll"><table class="data-table">
+        <thead><tr><th>Assistant</th><th>Paid for</th><th>Clocked</th><th>Variance</th></tr></thead>
+        <tbody>
+          ${hourRows.map(r=>`<tr><td>${r.assistant.name}</td><td>${r.expected.toFixed(1)}</td><td>${r.actual.toFixed(1)}</td><td style="${Math.abs(r.variance)>=2?'color:var(--danger);font-weight:600;':''}">${r.variance>=0?'+':''}${r.variance.toFixed(1)}</td></tr>`).join("")}
+        </tbody>
+      </table></div>` : `<div class="small">No active assistants with assigned clients or clocked hours this period.</div>`}
     </div>
     ${(()=>{
       const vs = vendorServicesMarginForLastMonth();
@@ -8175,6 +8175,18 @@ function renderRecentCommentsList(assistantId){
       </div>` : ""}
     </div>`;
   }).join("");
+}
+// Admin's own personal task list/clock-in, reusing renderTeamDashboard()
+// completely as-is — it's entirely keyed off state.currentAssistant, which
+// tryAdminLogin() already points at settings.ownerAssistantId for whoever's
+// set there, so nothing here needs its own task-filtering/clock-in logic.
+function renderMyTasksTab(){
+  if(!state.currentAssistant){
+    return `
+    <h2>My Tasks</h2>
+    <div class="small">Pick which assistant record is you on the Team tab first ("My Tasks" setup) — once set, this shows your own task list and clock-in, the same as your Team Member login would.</div>`;
+  }
+  return renderTeamDashboard();
 }
 function renderTeamDashboard(){
   const myClientIds = new Set(state.clients.filter(c=>(c.assistantIds||[]).includes(state.currentAssistant?.id)).map(c=>c.id));
@@ -12521,6 +12533,14 @@ const NEW_HIRE_ONBOARDING = [
   { id:"training", text:"1-on-1 meeting to train on software" },
   { id:"agreement", text:"Employment agreement sent & signed" }
 ];
+function updateOwnerAssistant(id){
+  state.settings.ownerAssistantId = id || null;
+  upsert("settings","access", { ownerAssistantId: state.settings.ownerAssistantId });
+  // Takes effect immediately in this session too, not just on next login.
+  state.currentAssistant = id ? state.settings.assistants.find(a=>a.id===id) : null;
+  if(state.activeTab==="myTasks" && !id) state.activeTab = "dashboard";
+  render();
+}
 function renderTeamAdmin(){
   const active = state.settings.assistants.filter(a=>a.active!==false);
   const former = state.settings.assistants.filter(a=>a.active===false && !a.archived);
@@ -12530,6 +12550,14 @@ function renderTeamAdmin(){
   active.forEach(a=>{ const m = a.market||"Lafayette"; (byMarket[m]=byMarket[m]||[]).push(a); });
   return `
     <div class="flex-between"><h2>Team</h2><button onclick="openEmployeeEditor()">+ Add employee</button></div>
+    <div class="card">
+      <h3 style="margin:0;">My Tasks setup</h3>
+      <div class="small" style="margin:4px 0 10px;">Pick which assistant record is you — once set, your admin login also gets a "My Tasks" tab (your own task list and clock-in, same as a Team Member login) so you don't have to log out and back in as yourself just to work your own client tasks.</div>
+      <select onchange="updateOwnerAssistant(this.value)">
+        <option value="">— Not set —</option>
+        ${active.map(a=>`<option value="${a.id}" ${state.settings.ownerAssistantId===a.id?'selected':''}>${escHtml(a.name)}</option>`).join("")}
+      </select>
+    </div>
     ${MARKETS.filter(m=>byMarket[m] && byMarket[m].length).map(m=>`
     <div class="card">
       <h3>${m} <span class="small">(${byMarket[m].length})</span></h3>
