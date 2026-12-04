@@ -3903,6 +3903,7 @@ function renderTouchpointRow(client, t){
     ${t.renewal ? `<a href="#" class="small" onclick="event.stopPropagation();setTab('renewalsBoard');return false;">See full renewal pipeline →</a>` : ""}
     ${canAct ? `
     <div style="display:flex;gap:6px;flex-wrap:wrap;">
+      ${t.renewal ? `<button class="secondary" style="padding:3px 8px;font-size:12px;" onclick="event.stopPropagation();copyQuickSignLink('${client.id}')" title="Copy a link to text them — signs the renewal and updates payment info, no portal login needed">📱 Copy signing link</button>` : ""}
       ${Object.entries(CONTACT_METHOD_LABELS).map(([k,l])=>`<button class="secondary" style="padding:3px 8px;font-size:12px;" onclick="logTouchpointContact('${client.id}','${t.id}','${k}')">${l}</button>`).join("")}
       <button style="padding:3px 8px;font-size:12px;" onclick="markTouchpointComplete('${client.id}','${t.id}')">Mark Complete</button>
     </div>` : ""}
@@ -9690,8 +9691,10 @@ const CLIENT_SERVICE_AGREEMENT_HTML = `<p><strong>PERSONAL ASSISTANT SERVICES AG
 <li><p>One (1) Month Pilot</p>
 <p>Three (3) Month Term</p>
 <p>Twelve (12) Month Term (New)</p>
-<p>Twelve (12) Month Term (Renewal)</p></li>
+<p>Twelve (12) Month Term (Renewal)</p>
+<p>Custom Term:</p></li>
 </ul>
+<p>Custom Package (if applicable):</p>
 <h2 id="scope-of-services"><strong>1. Scope of Services</strong></h2>
 <blockquote>
 <p>The Modern Concierge, LLC will provide ongoing personal and business support services, including but not limited to the following:</p>
@@ -10501,9 +10504,17 @@ function clientAgreementHtml(client, paymentInfo){
     "12month_renewal": '<p>Twelve (12) Month Term (Renewal)</p>'
   };
   const termOrder = ["pilot","3month","12month_new","12month_renewal"];
+  // "6month" predates this document ever having a matching line (left every
+  // signed agreement for that term silently blank) and "custom" is for
+  // anything off-menu going forward — both fill in the one flexible
+  // "Custom Term" line instead of one of the 4 fixed checkboxes above.
+  const isCustomTermType = client.termType==="custom" || client.termType==="6month";
   const target = TERM_LINE_MATCH[client.termType || 'pilot'];
   if(target){
     html = html.replace(target, target.slice(0,-4) + ' ✓ <strong>(selected)</strong></p>');
+  } else if(isCustomTermType){
+    const label = client.termType==="6month" ? "Six (6) Month Term" : (client.termCustomLabel||"").trim() || "Custom Term";
+    html = html.replace('<p>Custom Term:</p>', '<p>Custom Term: <strong>'+escHtml(label)+'</strong> ✓ <strong>(selected)</strong></p>');
   }
   // Section 3 lists the same "X Hours per Month – $Y per month" line once
   // under each of the 4 term-type groups, in that same pilot/3month/12mo-
@@ -10511,7 +10522,10 @@ function clientAgreementHtml(client, paymentInfo){
   // price line in the document always corresponds to the Nth term group.
   // A 20hr line only ever appears once (under Pilot), so its only
   // occurrence is index 0, which also happens to be pilot's group index —
-  // no special-casing needed, the same formula covers both cases.
+  // no special-casing needed, the same formula covers both cases. Custom/
+  // 6-month terms have no group of their own in Section 3 at all, so they
+  // always go through the standalone "Custom Package" line below instead,
+  // even if the hours happen to match one of the standard tiers.
   const PRICE_LINE_TEXT = {
     20: "<p>20 Hours per Month – $950 per month</p>",
     25: "<p>25 Hours per Month – $1,150 per month</p>",
@@ -10521,9 +10535,11 @@ function clientAgreementHtml(client, paymentInfo){
     80: "<p>80 Hours per Month - $3,520 per month</p>"
   };
   const priceLine = PRICE_LINE_TEXT[client.packageHours];
-  if(priceLine){
+  if(priceLine && !isCustomTermType){
     const groupIndex = termOrder.indexOf(client.termType || 'pilot');
     if(groupIndex>=0) html = replaceNthOccurrence(html, priceLine, priceLine.slice(0,-4) + ' ✓ <strong>(selected)</strong></p>', groupIndex);
+  } else if((!priceLine || isCustomTermType) && client.packageHours && client.packagePrice){
+    html = html.replace('<p>Custom Package (if applicable):</p>', '<p>Custom Package (if applicable): <strong>'+client.packageHours+' Hours per Month – $'+client.packagePrice+' per month</strong> ✓ <strong>(selected)</strong></p>');
   }
   if(paymentInfo && paymentInfo.method==='card'){
     html = html.replace('<p>Credit/Debit Card (2.99% processing fee applies)</p>', '<p>Credit/Debit Card (2.99% processing fee applies) &#10003; <strong>(selected)</strong></p>');
@@ -11360,7 +11376,9 @@ function renderClientMembership(client){
             <option value="6month" ${client.termType==='6month'?'selected':''}>Six Month Term</option>
             <option value="12month_new" ${client.termType==='12month_new'?'selected':''}>Twelve Month Term (New)</option>
             <option value="12month_renewal" ${client.termType==='12month_renewal'?'selected':''}>Twelve Month Term (Renewal)</option>
+            <option value="custom" ${client.termType==='custom'?'selected':''}>Custom — type it in</option>
           </select>
+          ${client.termType==='custom' ? `<input style="margin-top:6px;" value="${escHtml(client.termCustomLabel||'')}" placeholder="e.g. Four (4) Month Bridge Term" onchange="updateClientField('${client.id}','termCustomLabel',this.value)">` : ""}
         </div>
         <div><label class="small">Contract start date</label><input type="date" value="${client.termStartDate?client.termStartDate.slice(0,10):''}" onchange="updateTermStartDate('${client.id}',this.value)"></div>
         <div><label class="small">Client status</label>
