@@ -4567,6 +4567,34 @@ function addHome(clientId){
     if(clientVendors.length){
       homeData.vendors = clientVendors.map(v=>({ ...v }));
     }
+    // Same reasoning for the home-specific fields under "Home Onboarding" on
+    // the client profile — these are per-home preferences with nowhere else
+    // to live until now.
+    const profile = (client && client.profile) || {};
+    const preferences = [];
+    [
+      ["homeAccess","Home access"],
+      ["weeklySchedule","Weekly schedule"],
+      ["petInfo","Pets"],
+      ["specialPreferences","Other preferences"],
+      ["budgetNotes","Budget / reimbursement notes"],
+      ["offLimits","Off-limits"]
+    ].forEach(([field,label])=>{
+      if(profile[field]) preferences.push({ id:newId("pr"), key:label, value:profile[field] });
+    });
+    // Important Info & Logins mixes home-specific entries (alarm codes, gate
+    // codes, wifi, etc.) with account-wide ones (streaming logins) in one
+    // free-form list with no field distinguishing them — there's no reliable
+    // way to know which is which, so this only COPIES likely-home entries by
+    // a keyword match on the label; the originals stay on the client profile
+    // untouched (nothing is ever removed, so a wrong guess costs nothing).
+    const HOME_INFO_KEYWORDS = /alarm|code|gate|garage|wifi|wi-fi|key|lockbox|parking/i;
+    ((client && client.importantInfo) || []).forEach(info=>{
+      if(info.label && HOME_INFO_KEYWORDS.test(info.label)){
+        preferences.push({ id:newId("pr"), key:info.label, value:info.value||"" });
+      }
+    });
+    if(preferences.length) homeData.preferences = preferences;
   }
   upsertHome(clientId, homeId, homeData);
 }
@@ -4585,7 +4613,7 @@ function openHome(clientId, homeId){ state.selectedHomeId = homeId; state.homeSu
 function closeHome(){ state.selectedHomeId = null; render(); }
 // More tabs land here as sections are ported from estate-manager (projects,
 // vendors, financials, documents, preferences, supplies).
-const HOME_SUBTABS = [["overview","Overview"],["checklist","Checklist"],["projects","Projects"],["vendors","Vendors"],["financials","Financials"],["documents","Documents"]];
+const HOME_SUBTABS = [["overview","Overview"],["checklist","Checklist"],["projects","Projects"],["vendors","Vendors"],["financials","Financials"],["documents","Documents"],["preferences","Preferences"],["supplies","Supplies"]];
 function renderClientHomes(client){
   ensureHomesSubscribed(client.id);
   if(state.selectedHomeId){
@@ -4643,13 +4671,20 @@ function renderHomeDetail(client, home){
     ${state.homeSubTab==="vendors" ? renderEstateVendors(client.id, home.id, home) : ""}
     ${state.homeSubTab==="financials" ? renderEstateFinancials(client.id, home.id, home) : ""}
     ${state.homeSubTab==="documents" ? renderEstateDocuments(client.id, home.id, home) : ""}
+    ${state.homeSubTab==="preferences" ? renderEstatePreferences(client.id, home.id, home) : ""}
+    ${state.homeSubTab==="supplies" ? renderEstateSupplies(client.id, home.id, home) : ""}
   `;
 }
 function renderEstateOverview(clientId, homeId, home){
+  // A lighter summary than estate-manager's original dashboard (manually-
+  // entered health score, vendor-visit counters, property-status checklist)
+  // — that richer overview wasn't part of this port's scope; this just
+  // orients whoever opens a home and links to its other tabs.
   return `
     <div class="card">
       <h3>${escHtml(home.label||'Overview')}</h3>
-      <div class="small">Estate Manager content coming soon — projects, vendors, financials, documents, preferences and supplies will live here, one home at a time.</div>
+      ${home.address?`<div class="small" style="margin-bottom:8px;">${escHtml(home.address)}</div>`:""}
+      <div class="small">Use the tabs above for this home's checklist, projects, vendors, financials, documents, preferences, and supplies.</div>
     </div>
   `;
 }
@@ -5384,6 +5419,102 @@ function renderHomePhotoGallery(clientId, homeId, targetType, targetId, canEdit)
         </div>`).join("")}
       ${canEdit?`<label class="secondary" style="width:90px;height:90px;display:flex;align-items:center;justify-content:center;text-align:center;cursor:pointer;">+ Photo<input type="file" accept="image/*" style="display:none;" onchange="handleHomeGalleryUpload('${clientId}','${homeId}','${targetType}','${targetId}', this.files[0])"></label>`:""}
     </div>`;
+}
+
+// ---- Estate Manager: Preferences ("House Bible") ----
+// Ported from estate-manager/index.html (renderPreferences). Simple
+// key/value rows, same shape as the source.
+function homePreferences(home){ return home.preferences || []; }
+function savePreferences(clientId, homeId, updater){
+  const home = currentHome(clientId, homeId);
+  if(!home) return;
+  const preferences = homePreferences(home).map(p=>({ ...p }));
+  updater(preferences);
+  upsertHome(clientId, homeId, { preferences });
+}
+function addHomePreference(clientId, homeId){
+  savePreferences(clientId, homeId, preferences=>{ preferences.push({ id:newId("pr"), key:"New preference", value:"" }); });
+}
+function updateHomePreference(clientId, homeId, id, field, value){
+  savePreferences(clientId, homeId, preferences=>{ const p = preferences.find(x=>x.id===id); if(p) p[field] = value; });
+}
+function removeHomePreference(clientId, homeId, id){
+  savePreferences(clientId, homeId, preferences=>{
+    const idx = preferences.findIndex(x=>x.id===id);
+    if(idx>-1) preferences.splice(idx,1);
+  });
+}
+function renderEstatePreferences(clientId, homeId, home){
+  const canEdit = estateCanEdit();
+  const preferences = homePreferences(home);
+  return `
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <h3>Owner Preferences</h3>
+        ${canEdit?`<button class="secondary" onclick="addHomePreference('${clientId}','${homeId}')">+ Add Preference</button>`:""}
+      </div>
+      <div class="small" style="margin-bottom:8px;">The House Bible — so every visit meets the same standard.</div>
+      ${preferences.map(p=>`
+        <div class="row" style="align-items:center;">
+          ${canEdit?`<input value="${escHtml(p.key)}" style="max-width:220px;" onchange="updateHomePreference('${clientId}','${homeId}','${p.id}','key',this.value)">`:`<b style="min-width:220px;display:inline-block;">${escHtml(p.key)}</b>`}
+          ${canEdit?`<input value="${escHtml(p.value)}" style="flex:1;" onchange="updateHomePreference('${clientId}','${homeId}','${p.id}','value',this.value)">`:`<span>${escHtml(p.value)}</span>`}
+          ${canEdit?`<a href="#" onclick="removeHomePreference('${clientId}','${homeId}','${p.id}');return false;">Remove</a>`:""}
+        </div>`).join("") || `<div class="small">No preferences on file.</div>`}
+    </div>
+  `;
+}
+
+// ---- Estate Manager: Supplies & Groceries ----
+// Ported from estate-manager/index.html (renderSupplies).
+const SUPPLY_CATEGORIES = [["household","Household Basics"],["kitchen","Kitchen Basics"]];
+function homeSupplies(home){
+  const s = home.supplies || {};
+  return { household: s.household||[], kitchen: s.kitchen||[] };
+}
+function saveSupplies(clientId, homeId, updater){
+  const home = currentHome(clientId, homeId);
+  if(!home) return;
+  const supplies = homeSupplies(home);
+  supplies.household = supplies.household.map(x=>({ ...x }));
+  supplies.kitchen = supplies.kitchen.map(x=>({ ...x }));
+  updater(supplies);
+  upsertHome(clientId, homeId, { supplies });
+}
+function addHomeSupplyItem(clientId, homeId, category){
+  saveSupplies(clientId, homeId, supplies=>{ supplies[category].push({ id:newId("sup"), item:"New item", brand:"" }); });
+}
+function updateHomeSupplyItem(clientId, homeId, category, id, field, value){
+  saveSupplies(clientId, homeId, supplies=>{ const item = supplies[category].find(x=>x.id===id); if(item) item[field] = value; });
+}
+function removeHomeSupplyItem(clientId, homeId, category, id){
+  saveSupplies(clientId, homeId, supplies=>{
+    const idx = supplies[category].findIndex(x=>x.id===id);
+    if(idx>-1) supplies[category].splice(idx,1);
+  });
+}
+function renderEstateSupplies(clientId, homeId, home){
+  const canEdit = estateCanEdit();
+  const supplies = homeSupplies(home);
+  return `
+    <div class="small" style="margin-bottom:8px;">The standing restock list, with preferred brands — so nothing runs out unnoticed.</div>
+    <div class="row" style="align-items:flex-start;">
+      ${SUPPLY_CATEGORIES.map(([key,label])=>`
+        <div class="card" style="flex:1;min-width:260px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <h3>${label}</h3>
+            ${canEdit?`<button class="secondary" onclick="addHomeSupplyItem('${clientId}','${homeId}','${key}')">+ Add</button>`:""}
+          </div>
+          <table style="width:100%;">
+            <tr><th>Item</th><th>Preferred Brand</th>${canEdit?"<th></th>":""}</tr>
+            ${supplies[key].map(s=>`<tr>
+              <td>${canEdit?`<input value="${escHtml(s.item)}" onchange="updateHomeSupplyItem('${clientId}','${homeId}','${key}','${s.id}','item',this.value)">`:escHtml(s.item)}</td>
+              <td>${canEdit?`<input value="${escHtml(s.brand)}" onchange="updateHomeSupplyItem('${clientId}','${homeId}','${key}','${s.id}','brand',this.value)">`:(s.brand?escHtml(s.brand):`<span class="small">Any</span>`)}</td>
+              ${canEdit?`<td><a href="#" onclick="removeHomeSupplyItem('${clientId}','${homeId}','${key}','${s.id}');return false;">Remove</a></td>`:""}
+            </tr>`).join("") || `<tr><td colspan="3" class="small">Nothing on the list.</td></tr>`}
+          </table>
+        </div>`).join("")}
+    </div>
+  `;
 }
 
 function tryClientLogin(code){
