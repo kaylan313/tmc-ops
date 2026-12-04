@@ -4709,45 +4709,48 @@ function renderEstateOverview(clientId, homeId, home){
   `;
 }
 
-// ---- Estate Manager: client portal card ----
-// The homeowner-facing view: shown on the client's own portal (renderClientPortal),
-// gated by portalShows(client,"estateManager"). Mirrors renderHomeDetail's tab
-// strip + dispatch, but adds a home switcher when the client has more than one
-// property instead of an admin-style "back to all homes" list, and tracks which
-// home is selected separately (state.clientSelectedHomeId) from the CRM-side
-// state.selectedHomeId so a team member mid-drill-in on this same client isn't
-// affected. visibleHomeSubtabs()/visibleChecklistSubtabs() already exclude
-// Financials/Daily for state.role==="client" — read-only behavior within each
-// visible tab comes for free from estateCanEdit() being false for that role.
-function renderClientEstateCard(client){
+// ---- Estate Manager: client portal ----
+// The homeowner-facing view: reached from the client's own portal sidebar
+// (renderClientPortal), gated by portalShows(client,"estateManager"). Homes
+// are left-sidebar nav items (like the admin app's own nav-links), not an
+// inline card on the dashboard — picking one replaces the whole main panel
+// with that home's tabs; "Dashboard" returns to the normal portal content.
+// Tracks which home is selected separately (state.clientSelectedHomeId) from
+// the CRM-side state.selectedHomeId so a team member mid-drill-in on this
+// same client isn't affected. visibleHomeSubtabs()/visibleChecklistSubtabs()
+// already exclude Daily Inspection for state.role==="client" — read-only
+// behavior within each visible tab comes for free from estateCanEdit() being
+// false for that role.
+function clientPortalHomes(client){
   ensureHomesSubscribed(client.id);
-  const homes = (state.homesByClient[client.id]||[]).filter(h=>!h.archived);
+  return (state.homesByClient[client.id]||[]).filter(h=>!h.archived);
+}
+function renderClientHomeNav(client, homes){
   if(!homes.length) return "";
-  if(!state.clientSelectedHomeId || !homes.find(h=>h.id===state.clientSelectedHomeId)){
-    state.clientSelectedHomeId = homes[0].id;
-  }
-  const home = homes.find(h=>h.id===state.clientSelectedHomeId);
+  return `
+    <div class="nav-group-label">Your Homes</div>
+    <div class="nav-links">
+      <button class="${!state.clientSelectedHomeId?'active':''}" onclick="state.clientSelectedHomeId=null;render();">Dashboard</button>
+      ${homes.map(h=>`<button class="${state.clientSelectedHomeId===h.id?'active':''}" onclick="state.clientSelectedHomeId='${h.id}';state.homeSubTab='overview';render();">${escHtml(h.label||'Home')}</button>`).join("")}
+    </div>
+  `;
+}
+function renderClientHomeDetail(client, home){
   ensureHomeFilesSubscribed(client.id, home.id);
   if(!visibleHomeSubtabs().find(([key])=>key===state.homeSubTab)) state.homeSubTab = "overview";
   return `
-    <div class="card">
-      <h3>${escHtml(home.label||'Your home')}</h3>
-      ${home.address ? `<div class="small" style="margin-bottom:10px;">${escHtml(home.address)}</div>` : ""}
-      ${homes.length>1 ? `
-      <div class="tabs" style="margin-bottom:10px;">
-        ${homes.map(h=>`<button class="${h.id===state.clientSelectedHomeId?'active':''}" onclick="state.clientSelectedHomeId='${h.id}';state.homeSubTab='overview';render();">${escHtml(h.label||'Home')}</button>`).join("")}
-      </div>` : ""}
-      <div class="tabs">
-        ${visibleHomeSubtabs().map(([key,label])=>`<button class="${state.homeSubTab===key?'active':''}" onclick="state.homeSubTab='${key}';render();">${label}</button>`).join("")}
-      </div>
-      ${state.homeSubTab==="overview" ? renderEstateOverview(client.id, home.id, home) : ""}
-      ${state.homeSubTab==="checklist" ? renderEstateChecklist(client.id, home.id, home) : ""}
-      ${state.homeSubTab==="projects" ? renderEstateProjects(client.id, home.id, home) : ""}
-      ${state.homeSubTab==="utilities" ? renderEstateUtilities(client.id, home.id, home) : ""}
-      ${state.homeSubTab==="documents" ? renderEstateDocuments(client.id, home.id, home) : ""}
-      ${state.homeSubTab==="preferences" ? renderEstatePreferences(client.id, home.id, home) : ""}
-      ${state.homeSubTab==="supplies" ? renderEstateSupplies(client.id, home.id, home) : ""}
+    <h2>${escHtml(home.label||'Your home')}</h2>
+    ${home.address ? `<div class="small" style="margin:-10px 0 14px;">${escHtml(home.address)}</div>` : ""}
+    <div class="tabs">
+      ${visibleHomeSubtabs().map(([key,label])=>`<button class="${state.homeSubTab===key?'active':''}" onclick="state.homeSubTab='${key}';render();">${label}</button>`).join("")}
     </div>
+    ${state.homeSubTab==="overview" ? renderEstateOverview(client.id, home.id, home) : ""}
+    ${state.homeSubTab==="checklist" ? renderEstateChecklist(client.id, home.id, home) : ""}
+    ${state.homeSubTab==="projects" ? renderEstateProjects(client.id, home.id, home) : ""}
+    ${state.homeSubTab==="utilities" ? renderEstateUtilities(client.id, home.id, home) : ""}
+    ${state.homeSubTab==="documents" ? renderEstateDocuments(client.id, home.id, home) : ""}
+    ${state.homeSubTab==="preferences" ? renderEstatePreferences(client.id, home.id, home) : ""}
+    ${state.homeSubTab==="supplies" ? renderEstateSupplies(client.id, home.id, home) : ""}
   `;
 }
 
@@ -15136,13 +15139,21 @@ function renderClientPortal(){
   const isSigned = !!(client.contractSigned || client.contractSignedExternally);
   const show = key => portalShows(client, key);
   const personName = currentPortalUserName();
+  ensureHomesSubscribed(client.id); // so clientHasEstateHomes below is accurate even if the estateManager portal section is toggled off
+  const estateHomes = show("estateManager") ? clientPortalHomes(client) : [];
+  if(state.clientSelectedHomeId && !estateHomes.find(h=>h.id===state.clientSelectedHomeId)){
+    state.clientSelectedHomeId = null; // stale id (e.g. left over from another client) — fall back to Dashboard
+  }
+  const selectedHome = state.clientSelectedHomeId ? estateHomes.find(h=>h.id===state.clientSelectedHomeId) : null;
   return app.innerHTML = `
     <div class="app-shell">
       <div class="sidebar">
         <div class="logo">TMC Portal</div>
         <div class="who">${escHtml(client.name)}${personName!==client.name ? `<div class="small" style="color:#e8d9cf;">Signed in as ${escHtml(personName)}</div>` : ""}<div><a href="#" onclick="logout();return false;" style="color:#e8d9cf;">Log out</a></div></div>
+        ${renderClientHomeNav(client, estateHomes)}
       </div>
       <div class="main">
+        ${selectedHome ? renderClientHomeDetail(client, selectedHome) : `
         <h2>Welcome, ${escHtml(personName)}</h2>
         ${termEnd && isMembershipClient(client) && show("membership") ? `<div class="small" style="margin:-6px 0 12px;">Your current term ends <strong>${termEnd.toLocaleDateString()}</strong>${notice && noticeDays!==null && noticeDays>=0 ? ` · cancellation notice due by ${notice.toLocaleDateString()}` : ''}</div>` : ""}
         ${show("links") && (client.portalLinks||[]).some(l=>safePortalUrl(l.url) && !isEstateManagerPortalLink(l)) ? `
@@ -15153,7 +15164,6 @@ function renderClientPortal(){
           </div>
         </div>
         ` : ""}
-        ${show("estateManager") ? renderClientEstateCard(client) : ""}
         ${!client.orientationBookingDismissed && show("orientation") ? `
         <div class="card" style="border-left:4px solid var(--rose-dark);">
           <div class="flex-between">
@@ -15326,7 +15336,7 @@ function renderClientPortal(){
           <div class="small" style="margin-bottom:8px;">Refer someone who signs a 3-month term or longer and earn 20% off one month of your own service.</div>
           <div class="small">${discountStatus.earned} referral${discountStatus.earned===1?'':'s'} qualified so far &middot; ${discountStatus.redeemed} discount month${discountStatus.redeemed===1?'':'s'} used &middot; <strong>${discountStatus.available} available</strong></div>
         </div>` : ""}
-        ${show("vendors") ? `<div class="card">
+        ${show("vendors") && !clientHasEstateHomes(client.id) ? `<div class="card">
           <h3>Vendors & inspections</h3>
           ${(client.vendors||[]).map(v=>{
             const company = v.company!=null ? v.company : (v.name||'');
@@ -15344,6 +15354,7 @@ function renderClientPortal(){
           ${(client.notes||[]).slice().reverse().slice(0,10).map(n=>`<div class="list-item"><div>${n.text}</div><span class="small">${new Date(n.date).toLocaleDateString()}</span></div>`).join("") || `<div class="small">No activity yet.</div>`}
         </div>` : ""}
         ` : ""}
+        `}
       </div>
     </div>
   `;
