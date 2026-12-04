@@ -526,6 +526,12 @@ let state = {
   // Estate Manager: homes/properties per client. Loaded lazily per client
   // (see ensureHomesSubscribed) rather than eagerly like clients/tasks.
   homesByClient: {},
+  // Uploaded document files and photos for whichever home is currently open,
+  // keyed by homeId then by doc/photo id — loaded lazily (see
+  // ensureHomeFilesSubscribed) only once a home is actually opened, same
+  // reasoning as homesByClient itself.
+  homeDocFilesByHome: {},
+  homePhotosByHome: {},
   selectedHomeId: null,
   homeSubTab: "overview",
   homeChecklistSubTab: "daily",
@@ -774,6 +780,47 @@ function ensureHomesSubscribed(clientId){
   state.homesByClient[clientId] = state.homesByClient[clientId] || [];
   if(!db) return; // local-only mode: homesByClient is already the full source of truth
   subscribeHomes(clientId);
+}
+// Mirrors subscribeHomes, scoped to one home's documentFiles/photos
+// subcollections. Only subscribed once a home is actually opened
+// (see openHome) — never for every home on a client's homes list.
+function subscribeHomeDocFiles(clientId, homeId, attempt){
+  attempt = attempt || 0;
+  return homeDocFilesCol(clientId, homeId).onSnapshot(snap=>{
+    const files = {};
+    snap.forEach(d=>{ files[d.id] = d.data(); });
+    state.homeDocFilesByHome[homeId] = files;
+    render();
+  }, err=>{
+    console.warn("Firestore subscription failed for home '" + homeId + "' documentFiles:", err);
+    if(err.code === "permission-denied") return;
+    const delay = Math.min(5000 * Math.pow(2, attempt), 120000);
+    setTimeout(()=>subscribeHomeDocFiles(clientId, homeId, attempt+1), delay);
+  });
+}
+function subscribeHomePhotos(clientId, homeId, attempt){
+  attempt = attempt || 0;
+  return homePhotosCol(clientId, homeId).onSnapshot(snap=>{
+    const photos = {};
+    snap.forEach(d=>{ photos[d.id] = d.data(); });
+    state.homePhotosByHome[homeId] = photos;
+    render();
+  }, err=>{
+    console.warn("Firestore subscription failed for home '" + homeId + "' photos:", err);
+    if(err.code === "permission-denied") return;
+    const delay = Math.min(5000 * Math.pow(2, attempt), 120000);
+    setTimeout(()=>subscribeHomePhotos(clientId, homeId, attempt+1), delay);
+  });
+}
+function ensureHomeFilesSubscribed(clientId, homeId){
+  if(!state._homeFilesSubscribed) state._homeFilesSubscribed = {};
+  if(state._homeFilesSubscribed[homeId]) return;
+  state._homeFilesSubscribed[homeId] = true;
+  state.homeDocFilesByHome[homeId] = state.homeDocFilesByHome[homeId] || {};
+  state.homePhotosByHome[homeId] = state.homePhotosByHome[homeId] || {};
+  if(!db) return; // local-only mode: the above is already the full source of truth
+  subscribeHomeDocFiles(clientId, homeId);
+  subscribeHomePhotos(clientId, homeId);
 }
 
 // ---- 5. Boot ----
@@ -4534,11 +4581,11 @@ function archiveHome(clientId, homeId, archived){
   if(archived && !confirm(`Archive "${home.label}"? It's hidden from the list and the client's portal, but nothing is deleted.`)) return;
   upsertHome(clientId, homeId, { archived });
 }
-function openHome(clientId, homeId){ state.selectedHomeId = homeId; state.homeSubTab = "overview"; render(); }
+function openHome(clientId, homeId){ state.selectedHomeId = homeId; state.homeSubTab = "overview"; ensureHomeFilesSubscribed(clientId, homeId); render(); }
 function closeHome(){ state.selectedHomeId = null; render(); }
 // More tabs land here as sections are ported from estate-manager (projects,
 // vendors, financials, documents, preferences, supplies).
-const HOME_SUBTABS = [["overview","Overview"],["checklist","Checklist"],["projects","Projects"],["vendors","Vendors"],["financials","Financials"]];
+const HOME_SUBTABS = [["overview","Overview"],["checklist","Checklist"],["projects","Projects"],["vendors","Vendors"],["financials","Financials"],["documents","Documents"]];
 function renderClientHomes(client){
   ensureHomesSubscribed(client.id);
   if(state.selectedHomeId){
@@ -4595,6 +4642,7 @@ function renderHomeDetail(client, home){
     ${state.homeSubTab==="projects" ? renderEstateProjects(client.id, home.id, home) : ""}
     ${state.homeSubTab==="vendors" ? renderEstateVendors(client.id, home.id, home) : ""}
     ${state.homeSubTab==="financials" ? renderEstateFinancials(client.id, home.id, home) : ""}
+    ${state.homeSubTab==="documents" ? renderEstateDocuments(client.id, home.id, home) : ""}
   `;
 }
 function renderEstateOverview(clientId, homeId, home){
@@ -4683,6 +4731,7 @@ function addHomeDailyUpdate(clientId, homeId){
 }
 function removeHomeDailyUpdate(clientId, homeId, id){
   saveChecklist(clientId, homeId, checklist=>{ checklist.dailyUpdates = checklist.dailyUpdates.filter(x=>x.id!==id); });
+  removePhotosForHomeTarget(clientId, homeId, "daily", id);
 }
 function updateHomeWeeklyField(clientId, homeId, key, value, isNum){
   saveChecklist(clientId, homeId, checklist=>{ checklist.weekly[key] = isNum ? (parseFloat(value)||0) : value; });
@@ -4778,15 +4827,17 @@ function renderEstateDaily(clientId, homeId, checklist){
         <input id="new_update_note_${clientId}_${homeId}" placeholder="e.g. Light bulb replaced in foyer" style="flex:1;">
         <button class="secondary" onclick="addHomeDailyUpdate('${clientId}','${homeId}')">Add update</button>
       </div>
-      <div class="small" style="margin-bottom:8px;">Photo attachments on updates are coming in a follow-up (Documents &amp; Photos).</div>
       `:""}
       ${(checklist.dailyUpdates||[]).slice().sort((a,b)=>(b.createdAt||"").localeCompare(a.createdAt||"")).map(u=>`
-        <div class="list-item">
-          <div>
-            <div class="small" style="opacity:.7;">${escHtml((u.createdAt||"").replace("T"," ").slice(0,16))}</div>
-            <div>${escHtml(u.note||"")}</div>
+        <div class="list-item" style="flex-direction:column;align-items:stretch;">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;">
+            <div>
+              <div class="small" style="opacity:.7;">${escHtml((u.createdAt||"").replace("T"," ").slice(0,16))}</div>
+              <div>${escHtml(u.note||"")}</div>
+            </div>
+            ${canEdit?`<a href="#" onclick="removeHomeDailyUpdate('${clientId}','${homeId}','${u.id}');return false;">Remove</a>`:""}
           </div>
-          ${canEdit?`<a href="#" onclick="removeHomeDailyUpdate('${clientId}','${homeId}','${u.id}');return false;">Remove</a>`:""}
+          ${renderHomePhotoGallery(clientId, homeId, 'daily', u.id, canEdit)}
         </div>`).join("") || `<div class="small">No updates logged yet.</div>`}
     </div>
   `;
@@ -4910,6 +4961,7 @@ function removeHomeProject(clientId, homeId, id){
     const idx = projects.findIndex(x=>x.id===id);
     if(idx>-1) projects.splice(idx,1);
   });
+  removePhotosForHomeTarget(clientId, homeId, "project", id);
 }
 function renderEstateProjects(clientId, homeId, home){
   const canEdit = estateCanEdit();
@@ -4940,10 +4992,12 @@ function renderEstateProjects(clientId, homeId, home){
             </div>
           </div>
           <textarea style="width:100%;margin-top:8px;" placeholder="Next step" onchange="updateHomeProject('${clientId}','${homeId}','${p.id}','nextStep',this.value)">${escHtml(p.nextStep)}</textarea>
+          ${renderHomePhotoGallery(clientId, homeId, 'project', p.id, canEdit)}
           <a href="#" style="display:inline-block;margin-top:6px;" onclick="removeHomeProject('${clientId}','${homeId}','${p.id}');return false;">Remove project</a>
           `:`
           <div class="small" style="margin-top:6px;">Vendor: ${escHtml(p.vendor)} &middot; Budget: ${escHtml(p.budget)} &middot; Est. complete: ${escHtml(p.eta)}</div>
           <div style="margin-top:4px;">Next step: <b>${escHtml(p.nextStep)}</b></div>
+          ${renderHomePhotoGallery(clientId, homeId, 'project', p.id, canEdit)}
           `}
         </div>`).join("") || `<div class="small" style="margin-top:10px;">No active projects.</div>`}
     </div>
@@ -5174,6 +5228,162 @@ function renderEstateFinancials(clientId, homeId, home){
       </table>
     </div>` : ""}
   `;
+}
+
+// ---- Estate Manager: Documents & Photos ----
+// Ported from estate-manager/index.html (renderDocuments + the photo-gallery
+// helpers it shares with Projects/Checklist). No Storage bucket (Blaze plan
+// not wired up here either) — files are read client-side, compressed if an
+// image, and stored as a data URL in their own documentFiles/{docId} or
+// photos/{photoId} doc under this home, reusing tmc-ops' own
+// readAndCompressImage/readFileAsDataURL helpers so a handful of attachments
+// can never bloat the home doc itself past Firestore's ~1MB cap.
+const MAX_DOC_FILE_BYTES = 700000; // ~700KB original — base64 inflates ~37%, keeps it under Firestore's ~1MB doc cap
+function homeDocuments(home){ return home.documents || []; }
+function saveHomeDocuments(clientId, homeId, updater){
+  const home = currentHome(clientId, homeId);
+  if(!home) return;
+  const documents = homeDocuments(home).map(d=>({ ...d }));
+  updater(documents);
+  upsertHome(clientId, homeId, { documents });
+}
+function addHomeDocument(clientId, homeId){
+  saveHomeDocuments(clientId, homeId, documents=>{ documents.push({ id:newId("doc"), name:"New document", status:"requested" }); });
+}
+function removeHomeDocument(clientId, homeId, id){
+  saveHomeDocuments(clientId, homeId, documents=>{
+    const idx = documents.findIndex(x=>x.id===id);
+    if(idx>-1) documents.splice(idx,1);
+  });
+  removeHomeDocumentFile(clientId, homeId, id);
+}
+function updateHomeDocName(clientId, homeId, id, value){
+  saveHomeDocuments(clientId, homeId, documents=>{ const d = documents.find(x=>x.id===id); if(d) d.name = value; });
+}
+function toggleHomeDocStatus(clientId, homeId, id){
+  saveHomeDocuments(clientId, homeId, documents=>{ const d = documents.find(x=>x.id===id); if(d) d.status = d.status==="on_file" ? "requested" : "on_file"; });
+}
+async function uploadHomeDocumentFile(clientId, homeId, id, file){
+  if(!file) return;
+  if(!db){ alert("Not connected right now — check your connection and try again."); return; }
+  let dataUrl;
+  try{
+    if(file.type.startsWith("image/")){
+      dataUrl = await readAndCompressImage(file, 1600, 0.8);
+    } else {
+      if(file.size > MAX_DOC_FILE_BYTES){
+        alert(`That file is too big (${Math.round(file.size/1000)}KB) — files are capped around ${Math.round(MAX_DOC_FILE_BYTES/1000)}KB since there's no separate file storage plan yet. Try a smaller file or a scanned/compressed copy.`);
+        return;
+      }
+      dataUrl = await readFileAsDataURL(file);
+    }
+  }catch(e){
+    console.warn("File read failed:", e);
+    alert("Couldn't read that file.");
+    return;
+  }
+  homeDocFilesCol(clientId, homeId).doc(id).set({
+    name: file.name, type: file.type || "application/octet-stream",
+    dataUrl, uploadedAt: new Date().toISOString()
+  }).then(()=>{
+    toggleHomeDocStatusTo(clientId, homeId, id, "on_file");
+  }).catch(err=>{
+    console.warn("Upload failed:", err);
+    alert("Upload didn't go through — " + err.message);
+  });
+}
+function toggleHomeDocStatusTo(clientId, homeId, id, status){
+  saveHomeDocuments(clientId, homeId, documents=>{ const d = documents.find(x=>x.id===id); if(d) d.status = status; });
+}
+function removeHomeDocumentFile(clientId, homeId, id){
+  if(!db) return;
+  homeDocFilesCol(clientId, homeId).doc(id).delete().catch(err=>console.warn("File delete failed:", err));
+}
+function renderEstateDocuments(clientId, homeId, home){
+  const canEdit = estateCanEdit();
+  const documents = homeDocuments(home);
+  const files = state.homeDocFilesByHome[homeId] || {};
+  return `
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <h3>Home Documents</h3>
+        ${canEdit?`<button class="secondary" onclick="addHomeDocument('${clientId}','${homeId}')">+ Add Document</button>`:""}
+      </div>
+      <div class="small" style="margin-bottom:8px;">The digital home binder — everything in one place.</div>
+      ${documents.map(d=>{
+        const f = files[d.id];
+        return `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 0;border-bottom:1px solid var(--cream-dark);">
+          <div style="display:flex;align-items:center;gap:8px;flex:1;min-width:160px;">
+            ${canEdit?`<input value="${escHtml(d.name)}" onchange="updateHomeDocName('${clientId}','${homeId}','${d.id}',this.value)">`:`<span>${escHtml(d.name)}</span>`}
+            <span class="badge" style="background:${d.status==='on_file'?'var(--ok)':'var(--warn)'};cursor:${canEdit?'pointer':'default'};white-space:nowrap;" ${canEdit?`onclick="toggleHomeDocStatus('${clientId}','${homeId}','${d.id}')"`:""}>${d.status==='on_file'?'On file':'Requested'}</span>
+            ${canEdit?`<a href="#" onclick="removeHomeDocument('${clientId}','${homeId}','${d.id}');return false;">Remove</a>`:""}
+          </div>
+          <div>
+            ${f ? `
+              <a href="${f.dataUrl}" target="_blank" rel="noopener" download="${escHtml(f.name)}">View — ${escHtml(f.name||'file')}</a>
+              ${canEdit?`<label class="secondary" style="margin-left:8px;cursor:pointer;">Replace<input type="file" style="display:none;" onchange="uploadHomeDocumentFile('${clientId}','${homeId}','${d.id}', this.files[0])"></label>`:""}
+            ` : (canEdit ? `<label class="secondary" style="cursor:pointer;">Upload file<input type="file" style="display:none;" onchange="uploadHomeDocumentFile('${clientId}','${homeId}','${d.id}', this.files[0])"></label>` : `<span class="small">Not uploaded yet</span>`)}
+          </div>
+        </div>`;
+      }).join("") || `<div class="small">No documents on file.</div>`}
+    </div>
+  `;
+}
+
+// ---- Photo galleries (check-in updates, project activity) — shared by the
+// Checklist and Projects sections above. ----
+async function uploadHomePhoto(clientId, homeId, targetType, targetId, file, caption){
+  if(!file) return;
+  if(!db){ alert("Not connected right now — check your connection and try again."); return; }
+  let dataUrl;
+  try{
+    dataUrl = await readAndCompressImage(file, 1200, 0.72);
+  }catch(e){
+    console.warn("Photo read failed:", e);
+    alert("Couldn't read that photo — make sure it's an image file.");
+    return;
+  }
+  const id = newId("photo");
+  homePhotosCol(clientId, homeId).doc(id).set({
+    targetType, targetId, caption: caption||"", dataUrl, uploadedAt: new Date().toISOString()
+  }).catch(err=>{
+    console.warn("Photo upload failed:", err);
+    alert("Upload didn't go through — " + err.message);
+  });
+}
+function handleHomeGalleryUpload(clientId, homeId, targetType, targetId, file){
+  if(!file) return;
+  const caption = window.prompt("Caption for this photo? (optional)", "") || "";
+  uploadHomePhoto(clientId, homeId, targetType, targetId, file, caption);
+}
+function removeHomePhoto(clientId, homeId, id){
+  if(!db) return;
+  homePhotosCol(clientId, homeId).doc(id).delete().catch(err=>console.warn("Photo delete failed:", err));
+}
+function removePhotosForHomeTarget(clientId, homeId, targetType, targetId){
+  const photos = state.homePhotosByHome[homeId] || {};
+  Object.keys(photos).forEach(id=>{
+    const p = photos[id];
+    if(p.targetType===targetType && p.targetId===targetId) removeHomePhoto(clientId, homeId, id);
+  });
+}
+function renderHomePhotoGallery(clientId, homeId, targetType, targetId, canEdit){
+  const all = state.homePhotosByHome[homeId] || {};
+  const photos = Object.keys(all).map(id=>({id, ...all[id]}))
+    .filter(p=>p.targetType===targetType && p.targetId===targetId)
+    .sort((a,b)=>(b.uploadedAt||"").localeCompare(a.uploadedAt||""));
+  if(!photos.length && !canEdit) return "";
+  return `
+    <div class="row" style="margin-top:8px;flex-wrap:wrap;">
+      ${photos.map(p=>`
+        <div style="width:90px;">
+          <a href="${p.dataUrl}" target="_blank" rel="noopener"><img src="${p.dataUrl}" alt="${escHtml(p.caption||'Photo')}" style="width:90px;height:90px;object-fit:cover;border-radius:4px;"></a>
+          ${p.caption?`<div class="small" style="text-align:center;" title="${escHtml(p.caption)}">${escHtml(p.caption)}</div>`:""}
+          ${canEdit?`<a href="#" style="display:block;text-align:center;" onclick="removeHomePhoto('${clientId}','${homeId}','${p.id}');return false;">Remove</a>`:""}
+        </div>`).join("")}
+      ${canEdit?`<label class="secondary" style="width:90px;height:90px;display:flex;align-items:center;justify-content:center;text-align:center;cursor:pointer;">+ Photo<input type="file" accept="image/*" style="display:none;" onchange="handleHomeGalleryUpload('${clientId}','${homeId}','${targetType}','${targetId}', this.files[0])"></label>`:""}
+    </div>`;
 }
 
 function tryClientLogin(code){
