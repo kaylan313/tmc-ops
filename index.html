@@ -4522,7 +4522,7 @@ function openHome(clientId, homeId){ state.selectedHomeId = homeId; state.homeSu
 function closeHome(){ state.selectedHomeId = null; render(); }
 // More tabs land here as sections are ported from estate-manager (projects,
 // vendors, financials, documents, preferences, supplies).
-const HOME_SUBTABS = [["overview","Overview"],["checklist","Checklist"]];
+const HOME_SUBTABS = [["overview","Overview"],["checklist","Checklist"],["projects","Projects"]];
 function renderClientHomes(client){
   ensureHomesSubscribed(client.id);
   if(state.selectedHomeId){
@@ -4576,6 +4576,7 @@ function renderHomeDetail(client, home){
     </div>
     ${state.homeSubTab==="overview" ? renderEstateOverview(client.id, home.id, home) : ""}
     ${state.homeSubTab==="checklist" ? renderEstateChecklist(client.id, home.id, home) : ""}
+    ${state.homeSubTab==="projects" ? renderEstateProjects(client.id, home.id, home) : ""}
   `;
 }
 function renderEstateOverview(clientId, homeId, home){
@@ -4859,6 +4860,74 @@ function renderEstateCalendar(clientId, homeId, checklist){
               : `<ul>${(c.items||"").split("\n").filter(Boolean).map(li=>`<li>${escHtml(li)}</li>`).join("")}</ul>`}
           </div>`).join("")}
       </div>
+    </div>
+  `;
+}
+
+// ---- Estate Manager: Projects ----
+// Ported from estate-manager/index.html (renderProjects). Photo galleries per
+// project are deferred to the Documents & Photos task (task 7).
+const PROJECT_STATUS_LEVELS = { ok:"var(--ok)", warn:"var(--warn)", danger:"var(--danger)" };
+function homeProjects(home){ return home.projects || []; }
+function saveProjects(clientId, homeId, updater){
+  const home = currentHome(clientId, homeId);
+  if(!home) return;
+  const projects = homeProjects(home).slice();
+  updater(projects);
+  upsertHome(clientId, homeId, { projects });
+}
+function addHomeProject(clientId, homeId){
+  saveProjects(clientId, homeId, projects=>{
+    projects.push({ id:newId("proj"), name:"New project", status:"Planning", statusLevel:"ok", vendor:"", budget:"", eta:"", nextStep:"" });
+  });
+}
+function updateHomeProject(clientId, homeId, id, key, value){
+  saveProjects(clientId, homeId, projects=>{
+    const p = projects.find(x=>x.id===id);
+    if(p) p[key] = value;
+  });
+}
+function removeHomeProject(clientId, homeId, id){
+  saveProjects(clientId, homeId, projects=>{
+    const idx = projects.findIndex(x=>x.id===id);
+    if(idx>-1) projects.splice(idx,1);
+  });
+}
+function renderEstateProjects(clientId, homeId, home){
+  const canEdit = estateCanEdit();
+  const projects = homeProjects(home);
+  return `
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <h3>Active Projects</h3>
+        ${canEdit?`<button class="secondary" onclick="addHomeProject('${clientId}','${homeId}')">+ Add Project</button>`:""}
+      </div>
+      ${projects.map(p=>`
+        <div class="card" style="margin-top:10px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <h4 style="margin:0;">${canEdit?`<input value="${escHtml(p.name)}" onchange="updateHomeProject('${clientId}','${homeId}','${p.id}','name',this.value)">`:escHtml(p.name)}</h4>
+            <span class="badge" style="background:${PROJECT_STATUS_LEVELS[p.statusLevel]||PROJECT_STATUS_LEVELS.ok};margin:0;">${canEdit?`<input value="${escHtml(p.status)}" style="background:transparent;border:none;color:inherit;" onchange="updateHomeProject('${clientId}','${homeId}','${p.id}','status',this.value)">`:escHtml(p.status)}</span>
+          </div>
+          ${canEdit?`
+          <div class="row" style="margin-top:8px;">
+            <div><label class="small">Vendor</label><input value="${escHtml(p.vendor)}" onchange="updateHomeProject('${clientId}','${homeId}','${p.id}','vendor',this.value)"></div>
+            <div><label class="small">Budget</label><input value="${escHtml(p.budget)}" onchange="updateHomeProject('${clientId}','${homeId}','${p.id}','budget',this.value)"></div>
+            <div><label class="small">ETA</label><input value="${escHtml(p.eta)}" onchange="updateHomeProject('${clientId}','${homeId}','${p.id}','eta',this.value)"></div>
+            <div><label class="small">Status level</label>
+              <select onchange="updateHomeProject('${clientId}','${homeId}','${p.id}','statusLevel',this.value)">
+                <option value="ok" ${p.statusLevel==='ok'?'selected':''}>Good</option>
+                <option value="warn" ${p.statusLevel==='warn'?'selected':''}>Attention</option>
+                <option value="danger" ${p.statusLevel==='danger'?'selected':''}>Urgent</option>
+              </select>
+            </div>
+          </div>
+          <textarea style="width:100%;margin-top:8px;" placeholder="Next step" onchange="updateHomeProject('${clientId}','${homeId}','${p.id}','nextStep',this.value)">${escHtml(p.nextStep)}</textarea>
+          <a href="#" style="display:inline-block;margin-top:6px;" onclick="removeHomeProject('${clientId}','${homeId}','${p.id}');return false;">Remove project</a>
+          `:`
+          <div class="small" style="margin-top:6px;">Vendor: ${escHtml(p.vendor)} &middot; Budget: ${escHtml(p.budget)} &middot; Est. complete: ${escHtml(p.eta)}</div>
+          <div style="margin-top:4px;">Next step: <b>${escHtml(p.nextStep)}</b></div>
+          `}
+        </div>`).join("") || `<div class="small" style="margin-top:10px;">No active projects.</div>`}
     </div>
   `;
 }
