@@ -535,6 +535,10 @@ let state = {
   selectedHomeId: null,
   homeSubTab: "overview",
   homeChecklistSubTab: "daily",
+  // Which of the client's own homes they're currently viewing in their
+  // portal (separate from selectedHomeId, which is the admin/team CRM
+  // drill-in state) — only meaningful when state.role==="client".
+  clientSelectedHomeId: null,
   // Financials view filter — view-only, never written to Firestore. Shared
   // across homes like homeSubTab/homeChecklistSubTab since only one home is
   // ever open at a time.
@@ -4336,6 +4340,7 @@ function currentPortalUserName(){
 // client keeps the full portal. The Service Agreement is never hideable —
 // a client has to be able to sign it.
 const PORTAL_SECTIONS = [
+  ["estateManager","Estate Manager (your home's checklist, projects, vendors, documents)"],
   ["links","Your links (e.g. Estate Manager)"],
   ["orientation","Schedule Home Orientation"],
   ["requests","Request help with something"],
@@ -4614,6 +4619,12 @@ function closeHome(){ state.selectedHomeId = null; render(); }
 // More tabs land here as sections are ported from estate-manager (projects,
 // vendors, financials, documents, preferences, supplies).
 const HOME_SUBTABS = [["overview","Overview"],["checklist","Checklist"],["projects","Projects"],["vendors","Vendors"],["financials","Financials"],["documents","Documents"],["preferences","Preferences"],["supplies","Supplies"]];
+// Mirrors the original estate-manager app's homeowner role, which saw every
+// tab except Financials (and, within Checklist, Daily Inspection) — kept
+// admin/team-only rather than built out as a homeowner-facing summary.
+function visibleHomeSubtabs(){
+  return state.role==="client" ? HOME_SUBTABS.filter(([key])=>key!=="financials") : HOME_SUBTABS;
+}
 function renderClientHomes(client){
   ensureHomesSubscribed(client.id);
   if(state.selectedHomeId){
@@ -4657,13 +4668,13 @@ function renderClientHomes(client){
   `;
 }
 function renderHomeDetail(client, home){
-  if(!HOME_SUBTABS.find(([key])=>key===state.homeSubTab)) state.homeSubTab = "overview";
+  if(!visibleHomeSubtabs().find(([key])=>key===state.homeSubTab)) state.homeSubTab = "overview";
   return `
     <button class="secondary" onclick="closeHome()">&larr; All homes</button>
     <h3 style="margin:10px 0 4px;">${escHtml(home.label||'')}</h3>
     ${home.address ? `<div class="small" style="margin-bottom:10px;">${escHtml(home.address)}</div>` : ""}
     <div class="tabs">
-      ${HOME_SUBTABS.map(([key,label])=>`<button class="${state.homeSubTab===key?'active':''}" onclick="state.homeSubTab='${key}';render();">${label}</button>`).join("")}
+      ${visibleHomeSubtabs().map(([key,label])=>`<button class="${state.homeSubTab===key?'active':''}" onclick="state.homeSubTab='${key}';render();">${label}</button>`).join("")}
     </div>
     ${state.homeSubTab==="overview" ? renderEstateOverview(client.id, home.id, home) : ""}
     ${state.homeSubTab==="checklist" ? renderEstateChecklist(client.id, home.id, home) : ""}
@@ -4684,7 +4695,49 @@ function renderEstateOverview(clientId, homeId, home){
     <div class="card">
       <h3>${escHtml(home.label||'Overview')}</h3>
       ${home.address?`<div class="small" style="margin-bottom:8px;">${escHtml(home.address)}</div>`:""}
-      <div class="small">Use the tabs above for this home's checklist, projects, vendors, financials, documents, preferences, and supplies.</div>
+      <div class="small">Use the tabs above for this home's checklist, projects, vendors${estateCanEdit()?", financials,":""} documents, preferences, and supplies.</div>
+    </div>
+  `;
+}
+
+// ---- Estate Manager: client portal card ----
+// The homeowner-facing view: shown on the client's own portal (renderClientPortal),
+// gated by portalShows(client,"estateManager"). Mirrors renderHomeDetail's tab
+// strip + dispatch, but adds a home switcher when the client has more than one
+// property instead of an admin-style "back to all homes" list, and tracks which
+// home is selected separately (state.clientSelectedHomeId) from the CRM-side
+// state.selectedHomeId so a team member mid-drill-in on this same client isn't
+// affected. visibleHomeSubtabs()/visibleChecklistSubtabs() already exclude
+// Financials/Daily for state.role==="client" — read-only behavior within each
+// visible tab comes for free from estateCanEdit() being false for that role.
+function renderClientEstateCard(client){
+  ensureHomesSubscribed(client.id);
+  const homes = (state.homesByClient[client.id]||[]).filter(h=>!h.archived);
+  if(!homes.length) return "";
+  if(!state.clientSelectedHomeId || !homes.find(h=>h.id===state.clientSelectedHomeId)){
+    state.clientSelectedHomeId = homes[0].id;
+  }
+  const home = homes.find(h=>h.id===state.clientSelectedHomeId);
+  ensureHomeFilesSubscribed(client.id, home.id);
+  if(!visibleHomeSubtabs().find(([key])=>key===state.homeSubTab)) state.homeSubTab = "overview";
+  return `
+    <div class="card">
+      <h3>${escHtml(home.label||'Your home')}</h3>
+      ${home.address ? `<div class="small" style="margin-bottom:10px;">${escHtml(home.address)}</div>` : ""}
+      ${homes.length>1 ? `
+      <div class="tabs" style="margin-bottom:10px;">
+        ${homes.map(h=>`<button class="${h.id===state.clientSelectedHomeId?'active':''}" onclick="state.clientSelectedHomeId='${h.id}';state.homeSubTab='overview';render();">${escHtml(h.label||'Home')}</button>`).join("")}
+      </div>` : ""}
+      <div class="tabs">
+        ${visibleHomeSubtabs().map(([key,label])=>`<button class="${state.homeSubTab===key?'active':''}" onclick="state.homeSubTab='${key}';render();">${label}</button>`).join("")}
+      </div>
+      ${state.homeSubTab==="overview" ? renderEstateOverview(client.id, home.id, home) : ""}
+      ${state.homeSubTab==="checklist" ? renderEstateChecklist(client.id, home.id, home) : ""}
+      ${state.homeSubTab==="projects" ? renderEstateProjects(client.id, home.id, home) : ""}
+      ${state.homeSubTab==="vendors" ? renderEstateVendors(client.id, home.id, home) : ""}
+      ${state.homeSubTab==="documents" ? renderEstateDocuments(client.id, home.id, home) : ""}
+      ${state.homeSubTab==="preferences" ? renderEstatePreferences(client.id, home.id, home) : ""}
+      ${state.homeSubTab==="supplies" ? renderEstateSupplies(client.id, home.id, home) : ""}
     </div>
   `;
 }
@@ -4814,12 +4867,18 @@ function updateHomeCalendarMonth(clientId, homeId, index, value){
 }
 
 const CHECKLIST_SUBTABS = [["daily","Daily"],["weekly","Weekly"],["monthly","Monthly"],["calendar","Calendar"]];
+// Daily Inspection is admin/team-only (matches estate-manager's original
+// homeowner role, which never saw it) — see visibleHomeSubtabs() for the
+// equivalent Financials exclusion at the tab-strip level above.
+function visibleChecklistSubtabs(){
+  return state.role==="client" ? CHECKLIST_SUBTABS.filter(([key])=>key!=="daily") : CHECKLIST_SUBTABS;
+}
 function renderEstateChecklist(clientId, homeId, home){
   const checklist = homeChecklist(home);
-  if(!CHECKLIST_SUBTABS.find(([key])=>key===state.homeChecklistSubTab)) state.homeChecklistSubTab = "daily";
+  if(!visibleChecklistSubtabs().find(([key])=>key===state.homeChecklistSubTab)) state.homeChecklistSubTab = state.role==="client" ? "weekly" : "daily";
   return `
     <div class="tabs" style="margin-bottom:10px;">
-      ${CHECKLIST_SUBTABS.map(([key,label])=>`<button class="${state.homeChecklistSubTab===key?'active':''}" onclick="state.homeChecklistSubTab='${key}';render();">${label}</button>`).join("")}
+      ${visibleChecklistSubtabs().map(([key,label])=>`<button class="${state.homeChecklistSubTab===key?'active':''}" onclick="state.homeChecklistSubTab='${key}';render();">${label}</button>`).join("")}
     </div>
     ${state.homeChecklistSubTab==="daily" ? renderEstateDaily(clientId, homeId, checklist) : ""}
     ${state.homeChecklistSubTab==="weekly" ? renderEstateWeekly(clientId, homeId, checklist) : ""}
@@ -15202,6 +15261,7 @@ function renderClientPortal(){
           </div>
         </div>
         ` : ""}
+        ${show("estateManager") ? renderClientEstateCard(client) : ""}
         ${!client.orientationBookingDismissed && show("orientation") ? `
         <div class="card" style="border-left:4px solid var(--rose-dark);">
           <div class="flex-between">
