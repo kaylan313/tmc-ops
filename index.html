@@ -523,6 +523,11 @@ let state = {
   activeTab: "dashboard",
   crmSubTab: "tasks",
   selectedClientId: null,
+  // Estate Manager: homes/properties per client. Loaded lazily per client
+  // (see ensureHomesSubscribed) rather than eagerly like clients/tasks.
+  homesByClient: {},
+  selectedHomeId: null,
+  homeSubTab: "overview",
   modal: null,
   timeFilter: { preset: "last30", customStart: null, customEnd: null, assistantId: "all", taskId: null, sort: "clockInDesc" },
   payrollFilter: { preset: "period", assistantId: "all", adminOnly: false },
@@ -701,6 +706,63 @@ function remove(name, id){
 }
 function newId(prefix){
   return prefix + "_" + Date.now() + "_" + Math.random().toString(36).slice(2,7);
+}
+
+// A client can have several homes/properties, each with its own Estate
+// Manager data (checklist, projects, vendors, financials, documents,
+// preferences, supplies). Kept as a subcollection, not a field on the
+// client doc — the client list loads every client's full doc on login for
+// every role, and a home can carry base64 photo/document attachments that
+// would bloat that snapshot (and risk Firestore's ~1MB doc cap) for
+// clients who never even open Estate Manager. documentFiles/photos are
+// their own nested subcollections per home for the same reason.
+function homesCol(clientId){ return col("clients").doc(clientId).collection("homes"); }
+function homeDocFilesCol(clientId, homeId){ return homesCol(clientId).doc(homeId).collection("documentFiles"); }
+function homePhotosCol(clientId, homeId){ return homesCol(clientId).doc(homeId).collection("photos"); }
+function upsertHome(clientId, homeId, data){
+  if(!db){
+    console.warn("Firebase not connected — saving locally only (won't survive a reload):", clientId, homeId, data);
+    const arr = state.homesByClient[clientId] = state.homesByClient[clientId] || [];
+    const idx = arr.findIndex(h=>h.id===homeId);
+    if(idx>=0) arr[idx] = { ...arr[idx], ...data, id:homeId };
+    else arr.push({ id:homeId, ...data });
+    if(!_rendering) render();
+    return Promise.resolve(true);
+  }
+  return homesCol(clientId).doc(homeId).set(data, { merge:true }).then(()=>true).catch(err=>{
+    console.warn("Write to home '" + homeId + "' failed:", err);
+    alert("This didn't save — " + err.message + "\n\nCheck your connection and try again. If it keeps happening, tell Kaylan.");
+    return false;
+  });
+}
+// Mirrors subscribe()'s auto-resubscribe-with-backoff above, scoped to one
+// client's homes subcollection instead of a top-level collection.
+function subscribeHomes(clientId, attempt){
+  attempt = attempt || 0;
+  return homesCol(clientId).onSnapshot(snap=>{
+    const items = [];
+    snap.forEach(d=>items.push({ id:d.id, ...d.data() }));
+    state.homesByClient[clientId] = items;
+    if(state.firebaseError){ state.firebaseError = null; }
+    render();
+  }, err=>{
+    console.warn("Firestore subscription failed for client '" + clientId + "' homes:", err);
+    state.firebaseError = err.message;
+    render();
+    if(err.code === "permission-denied") return;
+    const delay = Math.min(5000 * Math.pow(2, attempt), 120000);
+    setTimeout(()=>subscribeHomes(clientId, attempt+1), delay);
+  });
+}
+// Homes are loaded lazily (only once a client's Estate Manager tab is
+// actually opened), not for every client on login like `clients`/`tasks`.
+function ensureHomesSubscribed(clientId){
+  if(!state._homesSubscribed) state._homesSubscribed = {};
+  if(state._homesSubscribed[clientId]) return;
+  state._homesSubscribed[clientId] = true;
+  state.homesByClient[clientId] = state.homesByClient[clientId] || [];
+  if(!db) return; // local-only mode: homesByClient is already the full source of truth
+  subscribeHomes(clientId);
 }
 
 // ---- 5. Boot ----
@@ -4420,6 +4482,98 @@ function renderClientPortalSettings(client){
     </div>
   `;
 }
+
+// --- Estate Manager (homes) ---
+// Each home gets its own checklist/projects/vendors/financials/documents/
+// preferences/supplies, ported in one at a time from the old standalone
+// estate-manager app. Admin + team only (same gate as Tasks) — this isn't
+// billing data, it's day-to-day home operations.
+function addHome(clientId){
+  const label = (document.getElementById("home_label_"+clientId).value||"").trim();
+  const address = (document.getElementById("home_address_"+clientId).value||"").trim();
+  if(!label){ alert("Give the home a name, e.g. \"Main house\" or an address."); return; }
+  const homeId = newId("home");
+  upsertHome(clientId, homeId, { label, address, archived:false, createdAt: new Date().toISOString() });
+}
+function updateHomeField(clientId, homeId, field, value){
+  value = (value||"").trim();
+  if(field==="label" && !value){ alert("The name can't be blank."); render(); return; }
+  upsertHome(clientId, homeId, { [field]: value });
+}
+function archiveHome(clientId, homeId, archived){
+  const home = (state.homesByClient[clientId]||[]).find(h=>h.id===homeId);
+  if(!home) return;
+  if(archived && !confirm(`Archive "${home.label}"? It's hidden from the list and the client's portal, but nothing is deleted.`)) return;
+  upsertHome(clientId, homeId, { archived });
+}
+function openHome(clientId, homeId){ state.selectedHomeId = homeId; state.homeSubTab = "overview"; render(); }
+function closeHome(){ state.selectedHomeId = null; render(); }
+// More tabs land here as sections are ported from estate-manager (checklist,
+// projects, vendors, financials, documents, preferences, supplies).
+const HOME_SUBTABS = [["overview","Overview"]];
+function renderClientHomes(client){
+  ensureHomesSubscribed(client.id);
+  if(state.selectedHomeId){
+    const home = (state.homesByClient[client.id]||[]).find(h=>h.id===state.selectedHomeId);
+    if(home) return renderHomeDetail(client, home);
+    state.selectedHomeId = null; // stale id (e.g. left over from another client) — fall through to the list
+  }
+  const all = state.homesByClient[client.id]||[];
+  const homes = all.filter(h=>!h.archived);
+  const archived = all.filter(h=>h.archived);
+  return `
+    <div class="card">
+      <h3>Homes</h3>
+      <div class="small" style="margin-bottom:10px;">Each home gets its own checklist, projects, vendors, documents and more. Add one for every property this client wants tracked.</div>
+      ${homes.length===0 ? `<div class="small">No homes yet.</div>` : homes.map(h=>`
+      <div class="list-item" style="cursor:pointer;" onclick="openHome('${client.id}','${h.id}')">
+        <div>
+          <div style="font-weight:600;">${escHtml(h.label||'')}</div>
+          ${h.address ? `<div class="small">${escHtml(h.address)}</div>` : ""}
+        </div>
+        <a href="#" onclick="event.stopPropagation();archiveHome('${client.id}','${h.id}',true);return false;">Archive</a>
+      </div>`).join("")}
+      <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--cream-dark);">
+        <div class="small" style="font-weight:600;margin-bottom:6px;">Add a home</div>
+        <div class="row">
+          <div><label class="small">Name</label><input id="home_label_${client.id}" placeholder="e.g. Main house, Lake house"></div>
+          <div><label class="small">Address (optional)</label><input id="home_address_${client.id}" placeholder="789 Example St, Lafayette, LA"></div>
+        </div>
+        <button class="secondary" style="margin-top:8px;" onclick="addHome('${client.id}')">Add home</button>
+      </div>
+      ${archived.length ? `
+      <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--cream-dark);">
+        <div class="small" style="font-weight:600;margin-bottom:6px;">Archived</div>
+        ${archived.map(h=>`
+        <div class="list-item">
+          <div class="small">${escHtml(h.label||'')}</div>
+          <a href="#" onclick="archiveHome('${client.id}','${h.id}',false);return false;">Restore</a>
+        </div>`).join("")}
+      </div>` : ""}
+    </div>
+  `;
+}
+function renderHomeDetail(client, home){
+  if(!HOME_SUBTABS.find(([key])=>key===state.homeSubTab)) state.homeSubTab = "overview";
+  return `
+    <button class="secondary" onclick="closeHome()">&larr; All homes</button>
+    <h3 style="margin:10px 0 4px;">${escHtml(home.label||'')}</h3>
+    ${home.address ? `<div class="small" style="margin-bottom:10px;">${escHtml(home.address)}</div>` : ""}
+    <div class="tabs">
+      ${HOME_SUBTABS.map(([key,label])=>`<button class="${state.homeSubTab===key?'active':''}" onclick="state.homeSubTab='${key}';render();">${label}</button>`).join("")}
+    </div>
+    ${state.homeSubTab==="overview" ? renderEstateOverview(client.id, home.id, home) : ""}
+  `;
+}
+function renderEstateOverview(clientId, homeId, home){
+  return `
+    <div class="card">
+      <h3>${escHtml(home.label||'Overview')}</h3>
+      <div class="small">Estate Manager content coming soon — checklist, projects, vendors, financials, documents, preferences and supplies will live here, one home at a time.</div>
+    </div>
+  `;
+}
+
 function tryClientLogin(code){
   if(FIREBASE_AVAILABLE && FIREBASE_CONFIGURED && !state.clientsReady){ alert(notReadyMessage()); return; }
   const login = findPortalLogin(code);
@@ -8299,6 +8453,7 @@ function renderClientCRM(clientId){
   const subtabs = [["profile","Profile"],["tasks","Tasks"],["profileContract","Contract & Payment"]];
   if(state.role==="admin") subtabs.push(["membership","Membership"]);
   if(state.role==="admin" && client.id!==INTERNAL_CLIENT_ID) subtabs.push(["portal","Client Portal"]);
+  if((state.role==="admin" || state.role==="team") && client.id!==INTERNAL_CLIENT_ID) subtabs.push(["estateManager","Estate Manager"]);
   subtabs.push(["emailTemplates","Email Templates"]);
   const isMem = isMembershipClient(client);
   const termEnd = client.id!==INTERNAL_CLIENT_ID ? termEndDate(client) : null;
@@ -8329,6 +8484,7 @@ function renderClientCRM(clientId){
     ${state.crmSubTab==="tasks" ? renderClientTasks(client) : ""}
     ${state.crmSubTab==="membership" && state.role==="admin" ? renderClientMembership(client) : ""}
     ${state.crmSubTab==="portal" && state.role==="admin" ? renderClientPortalSettings(client) : ""}
+    ${state.crmSubTab==="estateManager" && (state.role==="admin" || state.role==="team") ? renderClientHomes(client) : ""}
     ${state.crmSubTab==="emailTemplates" ? renderClientEmailTemplates(client) : ""}
   `;
 }
