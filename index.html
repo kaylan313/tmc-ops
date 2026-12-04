@@ -4504,6 +4504,12 @@ function addHome(clientId){
       });
       homeData.checklist = checklist;
     }
+    // Same reasoning for Vendors & Recurring Services — one flat list per
+    // client, inherited by their first home only.
+    const clientVendors = (client && client.vendors) || [];
+    if(clientVendors.length){
+      homeData.vendors = clientVendors.map(v=>({ ...v }));
+    }
   }
   upsertHome(clientId, homeId, homeData);
 }
@@ -4522,7 +4528,7 @@ function openHome(clientId, homeId){ state.selectedHomeId = homeId; state.homeSu
 function closeHome(){ state.selectedHomeId = null; render(); }
 // More tabs land here as sections are ported from estate-manager (projects,
 // vendors, financials, documents, preferences, supplies).
-const HOME_SUBTABS = [["overview","Overview"],["checklist","Checklist"],["projects","Projects"]];
+const HOME_SUBTABS = [["overview","Overview"],["checklist","Checklist"],["projects","Projects"],["vendors","Vendors"]];
 function renderClientHomes(client){
   ensureHomesSubscribed(client.id);
   if(state.selectedHomeId){
@@ -4577,6 +4583,7 @@ function renderHomeDetail(client, home){
     ${state.homeSubTab==="overview" ? renderEstateOverview(client.id, home.id, home) : ""}
     ${state.homeSubTab==="checklist" ? renderEstateChecklist(client.id, home.id, home) : ""}
     ${state.homeSubTab==="projects" ? renderEstateProjects(client.id, home.id, home) : ""}
+    ${state.homeSubTab==="vendors" ? renderEstateVendors(client.id, home.id, home) : ""}
   `;
 }
 function renderEstateOverview(clientId, homeId, home){
@@ -4928,6 +4935,86 @@ function renderEstateProjects(clientId, homeId, home){
           <div style="margin-top:4px;">Next step: <b>${escHtml(p.nextStep)}</b></div>
           `}
         </div>`).join("") || `<div class="small" style="margin-top:10px;">No active projects.</div>`}
+    </div>
+  `;
+}
+
+// ---- Estate Manager: Vendors ----
+// Same {service, company, contact, schedule, directoryVendorId} shape as the
+// legacy client-level "Vendors & Recurring Services" field it replaces (see
+// updateVendorField/addVendor/removeVendor) so a client's existing vendors
+// migrate in untouched when their first home is created (see addHome).
+function homeVendors(home){ return home.vendors || []; }
+function saveVendors(clientId, homeId, updater){
+  const home = currentHome(clientId, homeId);
+  if(!home) return;
+  const vendors = homeVendors(home).map(v=>({ ...v }));
+  updater(vendors);
+  upsertHome(clientId, homeId, { vendors });
+}
+function addHomeVendor(clientId, homeId){
+  const d = clientDraft(clientId);
+  const service = (d.hvService||"").trim();
+  const company = (d.hvCompany||"").trim();
+  const contact = (d.hvContact||"").trim();
+  const schedule = (d.hvSchedule||"").trim();
+  if(!service && !company){ alert("Please enter at least a service or company name."); return; }
+  saveVendors(clientId, homeId, vendors=>{ vendors.push({ service, company, contact, schedule }); });
+  d.hvService = ""; d.hvCompany = ""; d.hvContact = ""; d.hvSchedule = "";
+}
+function updateHomeVendor(clientId, homeId, index, field, value){
+  saveVendors(clientId, homeId, vendors=>{ if(vendors[index]) vendors[index][field] = value; });
+}
+function removeHomeVendor(clientId, homeId, index){
+  saveVendors(clientId, homeId, vendors=>{ vendors.splice(index,1); });
+}
+function renderEstateVendors(clientId, homeId, home){
+  const canEdit = estateCanEdit();
+  const vendors = homeVendors(home);
+  const d = clientDraft(clientId);
+  return `
+    <div class="card">
+      <h3>Vendors &amp; Recurring Services</h3>
+      <div class="small" style="margin-bottom:8px;">Lawn care, house cleaning, trash pickup, pool service, etc. — one-click contacts for this home.</div>
+      ${vendors.map((v,i)=>{
+        const linked = v.directoryVendorId ? (state.vendors||[]).find(dv=>dv.id===v.directoryVendorId) : null;
+        // Fall back to legacy name/phone fields for vendor entries migrated
+        // from a client's old flat vendors[] that predate the
+        // service/company/contact/schedule shape.
+        const company = v.company!=null ? v.company : (v.name||'');
+        const contact = v.contact!=null ? v.contact : (v.phone||'');
+        return `
+        <div style="margin-bottom:10px;padding-bottom:10px;border-bottom:1px solid var(--cream-dark);">
+          ${canEdit?`
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <input value="${escHtml(v.service||'')}" placeholder="Service" style="max-width:150px;" onchange="updateHomeVendor('${clientId}','${homeId}',${i},'service',this.value)">
+            <input value="${escHtml(company)}" placeholder="Company" style="max-width:150px;" onchange="updateHomeVendor('${clientId}','${homeId}',${i},'company',this.value)">
+            <input value="${escHtml(contact)}" placeholder="Contact (name, phone, or email)" style="max-width:180px;" onchange="updateHomeVendor('${clientId}','${homeId}',${i},'contact',this.value)">
+            <input value="${escHtml(v.schedule||'')}" placeholder="Schedule — e.g. Every Monday @ 9am" style="min-width:200px;" onchange="updateHomeVendor('${clientId}','${homeId}',${i},'schedule',this.value)">
+            <a href="#" onclick="removeHomeVendor('${clientId}','${homeId}',${i});return false;">Remove</a>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;margin-top:6px;flex-wrap:wrap;">
+            <label class="small">Company directory</label>
+            <select onchange="updateHomeVendor('${clientId}','${homeId}',${i},'directoryVendorId',this.value||null)">
+              <option value="">— Not linked / one-off —</option>
+              ${(state.vendors||[]).slice().sort((a,b)=>(a.name||'').localeCompare(b.name||'')).map(dv=>`<option value="${dv.id}" ${v.directoryVendorId===dv.id?'selected':''}>${escHtml(dv.name||'(unnamed)')}${dv.profession?' — '+escHtml(dv.profession):''}</option>`).join("")}
+            </select>
+            ${linked ? `<span class="small">${linked.rating?'&#9733;'.repeat(linked.rating):'Not rated'}${linked.commissionPercent!=null?' &middot; '+linked.commissionPercent+'% commission':''}</span>` : ""}
+          </div>
+          `:`
+          <div><b>${escHtml(v.service||'')}</b>${company?' — '+escHtml(company):''}</div>
+          <div class="small">${escHtml(contact)}${v.schedule?' &middot; '+escHtml(v.schedule):''}</div>
+          `}
+        </div>`;
+      }).join("") || `<div class="small">No vendors on file.</div>`}
+      ${canEdit?`
+      <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap;">
+        <input value="${escHtml(d.hvService||'')}" oninput="clientDraft('${clientId}').hvService=this.value" placeholder="Service" style="max-width:150px;">
+        <input value="${escHtml(d.hvCompany||'')}" oninput="clientDraft('${clientId}').hvCompany=this.value" placeholder="Company" style="max-width:150px;">
+        <input value="${escHtml(d.hvContact||'')}" oninput="clientDraft('${clientId}').hvContact=this.value" placeholder="Contact (name, phone, or email)" style="max-width:180px;">
+        <input value="${escHtml(d.hvSchedule||'')}" oninput="clientDraft('${clientId}').hvSchedule=this.value" placeholder="Schedule — e.g. Every Monday @ 9am" style="min-width:200px;">
+        <button class="secondary" onclick="addHomeVendor('${clientId}','${homeId}')">Add</button>
+      </div>`:""}
     </div>
   `;
 }
