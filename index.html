@@ -519,6 +519,9 @@ let state = {
   leads: [],
   vendors: [],
   cardPurchases: [],
+  teamMemos: [],
+  teamMemosLastFetchAt: 0,
+  teamMemosFetchInFlight: false,
   supportTickets: [],
   activeTab: "dashboard",
   crmSubTab: "tasks",
@@ -8592,6 +8595,7 @@ function renderMyTasksTab(){
   return renderTeamDashboard();
 }
 function renderTeamDashboard(){
+  fetchTeamMemosIfStale();
   const myClientIds = new Set(state.clients.filter(c=>(c.assistantIds||[]).includes(state.currentAssistant?.id)).map(c=>c.id));
   const myActiveClients = state.clients.filter(c=>myClientIds.has(c.id));
   const alerts = [...myActiveClients.map(tierAlert), ...myActiveClients.map(periodEndingSoonAlert)].filter(Boolean);
@@ -8629,6 +8633,7 @@ function renderTeamDashboard(){
         ? `Your signed W9 is overdue by ${Math.abs(w9DaysLeft)} day${Math.abs(w9DaysLeft)===1?'':'s'} — upload it from the Onboarding tab.`
         : `Upload your signed W9 — ${w9DaysLeft} day${w9DaysLeft===1?'':'s'} left (Onboarding tab).`}
     </div>` : ""}
+    ${renderTeamMemoCard()}
     ${state.currentAssistant && state.currentAssistant.isOpsLead ? renderOpsLeadColumn(state.currentAssistant, opsLeadDashboardData()) : ""}
     ${state.currentAssistant && state.currentAssistant.isDocsLead ? renderDocsLeadColumn(state.currentAssistant, docsLeadDashboardData()) : ""}
     ${renderClientRequestsCard(myPending, { title: "Requests awaiting your review" })}
@@ -14515,6 +14520,107 @@ function readFileAsDataURL(file){
 }
 function currentAttachmentsBytes(task){
   return (task.attachments||[]).reduce((s,a)=>s+(a.dataUrl?a.dataUrl.length:0),0) + (task.requestImage?task.requestImage.length:0);
+}
+// ---- Modern Memo (weekly team newsletter, Tori posts it) ----
+// Same no-cloud-storage inline-on-Firestore-doc approach as task
+// attachments above (readAndCompressImage/readFileAsDataURL/
+// MAX_ATTACHMENT_BYTES) — a weekly newsletter graphic is a one-off per
+// week, not worth standing up real file storage for. Only the 10 most
+// recent are ever fetched (not a live listener — it only changes ~weekly),
+// same reasoning as cardPurchases being lazy: no sense shipping every past
+// memo's image data to every single login.
+function fetchTeamMemosIfStale(){
+  if(!db || state.teamMemosFetchInFlight) return;
+  if(Date.now() - state.teamMemosLastFetchAt < 5*60*1000) return;
+  state.teamMemosFetchInFlight = true;
+  col("teamMemos").orderBy("postedAt","desc").limit(10).get()
+    .then(snap=>{
+      const items = [];
+      snap.forEach(d=>items.push({ id:d.id, ...d.data() }));
+      state.teamMemos = items;
+      state.teamMemosLastFetchAt = Date.now();
+      state.teamMemosFetchInFlight = false;
+      render();
+    })
+    .catch(err=>{
+      console.warn("Team memo fetch failed:", err);
+      state.teamMemosFetchInFlight = false;
+    });
+}
+async function uploadTeamMemo(){
+  const input = document.getElementById("memo_file");
+  const file = input && input.files && input.files[0];
+  if(!file){ alert("Pick a file first."); return; }
+  let dataUrl, fileType;
+  try{
+    if(file.type.startsWith("image/")){
+      dataUrl = await readAndCompressImage(file, 1800, 0.8);
+      fileType = "image";
+    } else {
+      if(file.size > MAX_ATTACHMENT_BYTES){
+        alert(`That file is too big (${Math.round(file.size/1000)}KB) — capped around ${Math.round(MAX_ATTACHMENT_BYTES/1000)}KB since there's no separate file storage yet. A single image export works best.`);
+        return;
+      }
+      dataUrl = await readFileAsDataURL(file);
+      fileType = "other";
+    }
+  }catch(e){
+    console.warn("Modern Memo read failed:", e);
+    alert("Couldn't read that file.");
+    return;
+  }
+  const caption = (document.getElementById("memo_caption")||{}).value || "";
+  const id = newId("memo");
+  const postedBy = state.role==="admin" ? "Admin" : (state.currentAssistant ? state.currentAssistant.name : "");
+  const memo = { dataUrl, fileType, caption, postedAt: new Date().toISOString(), postedBy };
+  const ok = await upsert("teamMemos", id, memo);
+  if(ok){
+    state.teamMemos = [{ id, ...memo }, ...state.teamMemos].slice(0,10);
+    input.value = "";
+    if(document.getElementById("memo_caption")) document.getElementById("memo_caption").value = "";
+    render();
+  }
+}
+function toggleMemoArchive(){ state.memoArchiveOpen = !state.memoArchiveOpen; render(); }
+function openMemo(dataUrl, fileType){
+  if(fileType==="image") openImageViewer(dataUrl);
+  else window.open(dataUrl, "_blank");
+}
+function renderTeamMemoCard(){
+  const memos = state.teamMemos||[];
+  const current = memos[0];
+  const past = memos.slice(1);
+  const canPost = canLogOutreach(); // admin or Ops Lead (Tori) — same reuse pattern as everything else this role covers
+  return `
+    <div class="card">
+      <h3 style="margin:0;">Modern Memo</h3>
+      ${current ? `
+      <div class="small" style="margin:4px 0 8px;">Posted ${new Date(current.postedAt).toLocaleDateString()}${current.postedBy?' by '+escHtml(current.postedBy):''}</div>
+      <div style="cursor:pointer;" onclick="openMemo('${current.dataUrl}','${current.fileType}')">
+        ${current.fileType==="image"
+          ? `<img src="${current.dataUrl}" style="max-width:100%;border-radius:8px;display:block;">`
+          : `<div class="alert" style="margin:0;">📄 View this week's Modern Memo</div>`}
+      </div>
+      ${current.caption ? `<div class="small" style="margin-top:6px;">${escHtml(current.caption)}</div>` : ""}
+      ` : `<div class="small" style="margin:4px 0 8px;">Nothing posted yet.</div>`}
+      ${past.length ? `
+      <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--cream-dark);">
+        <a href="#" class="small" onclick="toggleMemoArchive();return false;">${state.memoArchiveOpen?'Hide past memos ▲':'See past memos ▼'}</a>
+        ${state.memoArchiveOpen ? past.map(m=>`
+          <div class="list-item" style="cursor:pointer;" onclick="openMemo('${m.dataUrl}','${m.fileType}')">
+            <div>${m.fileType==="image"?'🖼':'📄'} ${new Date(m.postedAt).toLocaleDateString()}${m.postedBy?' · '+escHtml(m.postedBy):''}</div>
+            ${m.caption ? `<span class="small">${escHtml(m.caption)}</span>` : ""}
+          </div>`).join("") : ""}
+      </div>` : ""}
+      ${canPost ? `
+      <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--cream-dark);">
+        <label class="small">Upload this week's Modern Memo</label>
+        <input type="file" id="memo_file" accept="image/*,.pdf" style="display:block;margin:4px 0;">
+        <input type="text" id="memo_caption" placeholder="Caption (optional)" style="margin-bottom:6px;">
+        <button onclick="uploadTeamMemo()">Post it</button>
+      </div>` : ""}
+    </div>
+  `;
 }
 async function addTaskAttachment(taskId){
   const input = document.getElementById("tf_attachment");
