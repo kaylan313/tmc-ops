@@ -14312,7 +14312,7 @@ function moveOrgChartRow(rowId, dir){
 }
 function addOrgChartSeat(rowId){
   if(!canLogOutreach()) return;
-  const seat = { id:newId("ocseat"), title:"Role", name:"Name", assistantId:null, dept:"ops", tag:"none", resp:[], flag:"", clientIds:[] };
+  const seat = { id:newId("ocseat"), title:"Role", name:"Name", assistantId:null, dept:"ops", tag:"none", resp:[], flag:"" };
   const rows = getOrgChartRows().map(r=>r.id===rowId ? { ...r, seats:[...r.seats, seat] } : r);
   saveOrgChartRows(rows);
   openOrgChartSeatEditor(rowId, seat.id);
@@ -14334,11 +14334,6 @@ function setOrgChartSeatAssistant(value){
   state.modal.seat.assistantId = value || null;
   render();
 }
-function toggleOrgChartSeatClient(clientId, checked){
-  const list = state.modal.seat.clientIds || [];
-  state.modal.seat.clientIds = checked ? [...list, clientId] : list.filter(id=>id!==clientId);
-  render();
-}
 // Real capacity instead of hand-typed estimates — for each client assigned
 // to this seat, how many hours THIS specific assistant has actually clocked
 // against THEM over the trailing 4 weeks (not all assistants on that
@@ -14348,16 +14343,27 @@ function toggleOrgChartSeatClient(clientId, checked){
 // real number is more useful than an exact-but-noisy one. Pay period and
 // month figures are just that weekly average scaled up (≈2 weeks/period,
 // ≈4.345 weeks/month), not separately recomputed from different windows.
+// Which clients count toward a seat's capacity used to be a separate,
+// manually-checked list (seat.clientIds) that had no connection to the
+// client's actual assigned assistant — reassigning a client elsewhere
+// never touched it, so it silently went stale. Derived live from
+// client.assistantIds instead: reassign a client on the Clients tab and
+// the org chart capacity picture updates on its own, nothing to maintain
+// here separately.
+function seatAssignedClients(seat){
+  if(!seat.assistantId) return [];
+  return state.clients.filter(c=>c.id!==INTERNAL_CLIENT_ID && (!c.clientStatus||c.clientStatus==="active") && (c.assistantIds||[]).includes(seat.assistantId));
+}
 function seatCapacityStats(seat){
-  if(!seat.assistantId || !(seat.clientIds||[]).length) return null;
+  const clients = seatAssignedClients(seat);
+  if(!clients.length) return null;
   const WINDOW_DAYS = 28;
   const now = new Date();
   const windowStart = new Date(now.getTime() - WINDOW_DAYS*86400000);
-  const perClient = seat.clientIds.map(clientId=>{
-    const client = state.clients.find(c=>c.id===clientId);
-    const entries = entriesForClient(clientId).filter(e=>e.assistantId===seat.assistantId);
+  const perClient = clients.map(client=>{
+    const entries = entriesForClient(client.id).filter(e=>e.assistantId===seat.assistantId);
     const hours = hoursInPeriod(entries, { start:windowStart, end:now });
-    return { clientId, clientName: client ? client.name : "(deleted client)", avgWeek: hours / (WINDOW_DAYS/7) };
+    return { clientId:client.id, clientName: client.name, avgWeek: hours / (WINDOW_DAYS/7) };
   });
   const totalWeek = perClient.reduce((s,c)=>s+c.avgWeek,0);
   return { perClient, totalWeek, totalPeriod: totalWeek*2, totalMonth: totalWeek*(365.25/12/7) };
@@ -14372,9 +14378,8 @@ function saveOrgChartSeatModal(rowId, seatId){
   const tag = seat.tag || "none";
   const resp = (seat.resp||[]);
   const flag = (seat.flag||"").trim();
-  const clientIds = seat.clientIds||[];
   const rows = getOrgChartRows().map(r=>r.id!==rowId ? r : {
-    ...r, seats: r.seats.map(s=>s.id!==seatId ? s : { ...s, title, name, assistantId, dept, tag, resp, flag, clientIds })
+    ...r, seats: r.seats.map(s=>s.id!==seatId ? s : { ...s, title, name, assistantId, dept, tag, resp, flag })
   });
   saveOrgChartRows(rows);
   closeModal();
@@ -14521,23 +14526,19 @@ function renderOrgChartSeatModal(rowId, seat){
         </div>
       </div>
       <div>
-        <label class="small">Clients assigned (drives the real capacity numbers below — only works once a real assistant is linked above)</label>
-        <input id="ocm_client_search" placeholder="Search clients..." oninput="state.modal.clientSearch=this.value.toLowerCase();render();" value="${escHtml(state.modal.clientSearch||'')}" style="margin-bottom:6px;">
+        <label class="small">Clients assigned (drives the capacity numbers below — automatic, from each client's assigned assistant on the Clients tab)</label>
         <div style="max-height:160px;overflow-y:auto;border:1px solid var(--cream-dark);border-radius:6px;padding:6px;">
           ${(()=>{
-            const q = state.modal.clientSearch||"";
-            const options = state.clients.filter(c=>c.id!==INTERNAL_CLIENT_ID && (!c.clientStatus||c.clientStatus==="active") && (!q || c.name.toLowerCase().includes(q))).sort((a,b)=>a.name.localeCompare(b.name));
-            if(!options.length) return `<div class="small">No matching active clients.</div>`;
-            return options.map(c=>`
-              <label style="display:flex;align-items:center;gap:8px;font-size:13px;padding:3px 0;">
-                <input type="checkbox" ${(seat.clientIds||[]).includes(c.id)?'checked':''} onchange="toggleOrgChartSeatClient('${c.id}',this.checked)">
-                ${escHtml(c.name)}
-              </label>`).join("");
+            if(!seat.assistantId) return `<div class="small">Link a real assistant above to see their assigned clients.</div>`;
+            const clients = seatAssignedClients(seat);
+            if(!clients.length) return `<div class="small">No active clients currently assigned to them.</div>`;
+            return clients.map(c=>`<div style="font-size:13px;padding:3px 0;">${escHtml(c.name)}</div>`).join("");
           })()}
         </div>
+        <div class="small" style="margin-top:4px;">To add/remove one, reassign the client on the Clients tab — it shows up here automatically.</div>
         ${(()=>{
           const capacity = seatCapacityStats(seat);
-          if(!capacity) return `<div class="small" style="margin-top:6px;">${!seat.assistantId ? "Link a real assistant above to calculate capacity." : "Pick at least one client to calculate capacity."}</div>`;
+          if(!capacity) return "";
           return `<div class="small" style="margin-top:6px;"><strong>${capacity.totalWeek.toFixed(1)} hrs/wk</strong> avg &middot; ${capacity.totalPeriod.toFixed(1)} hrs/pay period &middot; ${capacity.totalMonth.toFixed(1)} hrs/mo, based on their last 4 weeks clocked.</div>`;
         })()}
       </div>
