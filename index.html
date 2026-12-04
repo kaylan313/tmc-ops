@@ -529,9 +529,19 @@ let state = {
   // Estate Manager: homes/properties per client. Loaded lazily per client
   // (see ensureHomesSubscribed) rather than eagerly like clients/tasks.
   homesByClient: {},
+  // Uploaded document files and photos for whichever home is currently open,
+  // keyed by homeId then by doc/photo id — loaded lazily (see
+  // ensureHomeFilesSubscribed) only once a home is actually opened, same
+  // reasoning as homesByClient itself.
+  homeDocFilesByHome: {},
+  homePhotosByHome: {},
   selectedHomeId: null,
   homeSubTab: "overview",
   homeChecklistSubTab: "daily",
+  // Which of the client's own homes they're currently viewing in their
+  // portal (separate from selectedHomeId, which is the admin/team CRM
+  // drill-in state) — only meaningful when state.role==="client".
+  clientSelectedHomeId: null,
   modal: null,
   timeFilter: { preset: "last30", customStart: null, customEnd: null, assistantId: "all", taskId: null, sort: "clockInDesc" },
   payrollFilter: { preset: "period", assistantId: "all", adminOnly: false },
@@ -768,6 +778,54 @@ function ensureHomesSubscribed(clientId){
   if(!db) return; // local-only mode: homesByClient is already the full source of truth
   subscribeHomes(clientId);
 }
+// Whether this client has at least one active (non-archived) Estate Manager
+// home — used to hide the old client-level Vendors & Recurring Services /
+// Home Inspection Calendar / home-prefs fields once their per-home
+// replacements exist, so the data isn't shown in two places at once.
+function clientHasEstateHomes(clientId){
+  return (state.homesByClient[clientId]||[]).some(h=>!h.archived);
+}
+// Mirrors subscribeHomes, scoped to one home's documentFiles/photos
+// subcollections. Only subscribed once a home is actually opened
+// (see openHome) — never for every home on a client's homes list.
+function subscribeHomeDocFiles(clientId, homeId, attempt){
+  attempt = attempt || 0;
+  return homeDocFilesCol(clientId, homeId).onSnapshot(snap=>{
+    const files = {};
+    snap.forEach(d=>{ files[d.id] = d.data(); });
+    state.homeDocFilesByHome[homeId] = files;
+    render();
+  }, err=>{
+    console.warn("Firestore subscription failed for home '" + homeId + "' documentFiles:", err);
+    if(err.code === "permission-denied") return;
+    const delay = Math.min(5000 * Math.pow(2, attempt), 120000);
+    setTimeout(()=>subscribeHomeDocFiles(clientId, homeId, attempt+1), delay);
+  });
+}
+function subscribeHomePhotos(clientId, homeId, attempt){
+  attempt = attempt || 0;
+  return homePhotosCol(clientId, homeId).onSnapshot(snap=>{
+    const photos = {};
+    snap.forEach(d=>{ photos[d.id] = d.data(); });
+    state.homePhotosByHome[homeId] = photos;
+    render();
+  }, err=>{
+    console.warn("Firestore subscription failed for home '" + homeId + "' photos:", err);
+    if(err.code === "permission-denied") return;
+    const delay = Math.min(5000 * Math.pow(2, attempt), 120000);
+    setTimeout(()=>subscribeHomePhotos(clientId, homeId, attempt+1), delay);
+  });
+}
+function ensureHomeFilesSubscribed(clientId, homeId){
+  if(!state._homeFilesSubscribed) state._homeFilesSubscribed = {};
+  if(state._homeFilesSubscribed[homeId]) return;
+  state._homeFilesSubscribed[homeId] = true;
+  state.homeDocFilesByHome[homeId] = state.homeDocFilesByHome[homeId] || {};
+  state.homePhotosByHome[homeId] = state.homePhotosByHome[homeId] || {};
+  if(!db) return; // local-only mode: the above is already the full source of truth
+  subscribeHomeDocFiles(clientId, homeId);
+  subscribeHomePhotos(clientId, homeId);
+}
 
 // ---- 5. Boot ----
 // Demo/test data for local-only mode (no Firebase configured yet) — lets you
@@ -793,7 +851,7 @@ function seedDemoData(){
     email: "test.client@example.com",
     portalCode: "demo123",
     portalUsers: [ { id:"pu_demo_1", name:"Sam (spouse)", email:"sam@example.com", code:"demo456" } ],
-    portalLinks: [ { id:"pl_demo_1", label:"Estate Manager", url:"https://example.com/estate-manager" }, { id:"pl_demo_2", label:"Home inventory", url:"" } ],
+    portalLinks: [ { id:"pl_demo_2", label:"Home inventory", url:"" } ],
     referredBy: heidiId,
     termType: "3month",
     termStartDate: new Date(now - 24*60*3600000).toISOString().slice(0,10),
@@ -4308,6 +4366,7 @@ function currentPortalUserName(){
 // client keeps the full portal. The Service Agreement is never hideable —
 // a client has to be able to sign it.
 const PORTAL_SECTIONS = [
+  ["estateManager","Estate Manager (your home's checklist, projects, vendors, documents)"],
   ["links","Your links (e.g. Estate Manager)"],
   ["orientation","Schedule Home Orientation"],
   ["requests","Request help with something"],
@@ -4384,8 +4443,16 @@ function removePortalUser(clientId, userId){
   render();
 }
 // Links shown as buttons in a client's portal (client.portalLinks =
-// [{id, label, url}]), e.g. a link to that client's Estate Manager. A link
-// with no web address yet is kept here but hidden from the client.
+// [{id, label, url}]) — e.g. a link to some other external tool a client
+// uses. A link with no web address yet is kept here but hidden from the
+// client. Estate Manager used to be one of these (an "open in new tab"
+// link to the standalone estate-manager app) before it was embedded
+// directly into the client's own portal — isEstateManagerPortalLink lets
+// renderClientPortal filter out any leftover entry so it isn't shown
+// twice (once as the real embedded card, once as a now-dead link-out).
+function isEstateManagerPortalLink(link){
+  return (link.label||"").trim().toLowerCase()==="estate manager";
+}
 function safePortalUrl(url){
   url = (url||"").trim();
   if(!url) return "";
@@ -4533,6 +4600,40 @@ function addHome(clientId){
       });
       homeData.checklist = checklist;
     }
+    // Same reasoning for Vendors & Recurring Services — one flat list per
+    // client, inherited by their first home only.
+    const clientVendors = (client && client.vendors) || [];
+    if(clientVendors.length){
+      homeData.vendors = clientVendors.map(v=>({ ...v }));
+    }
+    // Same reasoning for the home-specific fields under "Home Onboarding" on
+    // the client profile — these are per-home preferences with nowhere else
+    // to live until now.
+    const profile = (client && client.profile) || {};
+    const preferences = [];
+    [
+      ["homeAccess","Home access"],
+      ["weeklySchedule","Weekly schedule"],
+      ["petInfo","Pets"],
+      ["specialPreferences","Other preferences"],
+      ["budgetNotes","Budget / reimbursement notes"],
+      ["offLimits","Off-limits"]
+    ].forEach(([field,label])=>{
+      if(profile[field]) preferences.push({ id:newId("pr"), key:label, value:profile[field] });
+    });
+    // Important Info & Logins mixes home-specific entries (alarm codes, gate
+    // codes, wifi, etc.) with account-wide ones (streaming logins) in one
+    // free-form list with no field distinguishing them — there's no reliable
+    // way to know which is which, so this only COPIES likely-home entries by
+    // a keyword match on the label; the originals stay on the client profile
+    // untouched (nothing is ever removed, so a wrong guess costs nothing).
+    const HOME_INFO_KEYWORDS = /alarm|code|gate|garage|wifi|wi-fi|key|lockbox|parking/i;
+    ((client && client.importantInfo) || []).forEach(info=>{
+      if(info.label && HOME_INFO_KEYWORDS.test(info.label)){
+        preferences.push({ id:newId("pr"), key:info.label, value:info.value||"" });
+      }
+    });
+    if(preferences.length) homeData.preferences = preferences;
   }
   upsertHome(clientId, homeId, homeData);
 }
@@ -4547,11 +4648,22 @@ function archiveHome(clientId, homeId, archived){
   if(archived && !confirm(`Archive "${home.label}"? It's hidden from the list and the client's portal, but nothing is deleted.`)) return;
   upsertHome(clientId, homeId, { archived });
 }
-function openHome(clientId, homeId){ state.selectedHomeId = homeId; state.homeSubTab = "overview"; render(); }
+function openHome(clientId, homeId){ state.selectedHomeId = homeId; state.homeSubTab = "overview"; ensureHomeFilesSubscribed(clientId, homeId); render(); }
 function closeHome(){ state.selectedHomeId = null; render(); }
 // More tabs land here as sections are ported from estate-manager (projects,
-// vendors, financials, documents, preferences, supplies).
-const HOME_SUBTABS = [["overview","Overview"],["checklist","Checklist"]];
+// utilities, documents, preferences, supplies).
+const HOME_SUBTABS = [["overview","Overview"],["checklist","Checklist"],["projects","Projects"],["utilities","Utilities & Services"],["documents","Documents"],["preferences","Preferences"],["supplies","Supplies"]];
+// Mirrors the original estate-manager app's homeowner role, which saw every
+// tab except Financials (and, within Checklist, Daily Inspection) — kept
+// admin/team-only rather than built out as a homeowner-facing summary. The
+// old Vendors + Financials tabs merged into one Utilities & Services tab
+// (name/company/login/responsible party/cost/frequency per entry), and per
+// product decision it's fully visible to clients — it's their home and their
+// bills — so there's no more subtab-level exclusion, only Daily Inspection
+// (see visibleChecklistSubtabs) stays admin/team-only.
+function visibleHomeSubtabs(){
+  return HOME_SUBTABS;
+}
 function renderClientHomes(client){
   ensureHomesSubscribed(client.id);
   if(state.selectedHomeId){
@@ -4595,24 +4707,79 @@ function renderClientHomes(client){
   `;
 }
 function renderHomeDetail(client, home){
-  if(!HOME_SUBTABS.find(([key])=>key===state.homeSubTab)) state.homeSubTab = "overview";
+  if(!visibleHomeSubtabs().find(([key])=>key===state.homeSubTab)) state.homeSubTab = "overview";
   return `
     <button class="secondary" onclick="closeHome()">&larr; All homes</button>
     <h3 style="margin:10px 0 4px;">${escHtml(home.label||'')}</h3>
     ${home.address ? `<div class="small" style="margin-bottom:10px;">${escHtml(home.address)}</div>` : ""}
     <div class="tabs">
-      ${HOME_SUBTABS.map(([key,label])=>`<button class="${state.homeSubTab===key?'active':''}" onclick="state.homeSubTab='${key}';render();">${label}</button>`).join("")}
+      ${visibleHomeSubtabs().map(([key,label])=>`<button class="${state.homeSubTab===key?'active':''}" onclick="state.homeSubTab='${key}';render();">${label}</button>`).join("")}
     </div>
     ${state.homeSubTab==="overview" ? renderEstateOverview(client.id, home.id, home) : ""}
     ${state.homeSubTab==="checklist" ? renderEstateChecklist(client.id, home.id, home) : ""}
+    ${state.homeSubTab==="projects" ? renderEstateProjects(client.id, home.id, home) : ""}
+    ${state.homeSubTab==="utilities" ? renderEstateUtilities(client.id, home.id, home) : ""}
+    ${state.homeSubTab==="documents" ? renderEstateDocuments(client.id, home.id, home) : ""}
+    ${state.homeSubTab==="preferences" ? renderEstatePreferences(client.id, home.id, home) : ""}
+    ${state.homeSubTab==="supplies" ? renderEstateSupplies(client.id, home.id, home) : ""}
   `;
 }
 function renderEstateOverview(clientId, homeId, home){
+  // A lighter summary than estate-manager's original dashboard (manually-
+  // entered health score, vendor-visit counters, property-status checklist)
+  // — that richer overview wasn't part of this port's scope; this just
+  // orients whoever opens a home and links to its other tabs.
   return `
     <div class="card">
       <h3>${escHtml(home.label||'Overview')}</h3>
-      <div class="small">Estate Manager content coming soon — projects, vendors, financials, documents, preferences and supplies will live here, one home at a time.</div>
+      ${home.address?`<div class="small" style="margin-bottom:8px;">${escHtml(home.address)}</div>`:""}
+      <div class="small">Use the tabs above for this home's checklist, projects, utilities &amp; services, documents, preferences, and supplies.</div>
     </div>
+  `;
+}
+
+// ---- Estate Manager: client portal ----
+// The homeowner-facing view: reached from the client's own portal sidebar
+// (renderClientPortal), gated by portalShows(client,"estateManager"). Homes
+// are left-sidebar nav items (like the admin app's own nav-links), not an
+// inline card on the dashboard — picking one replaces the whole main panel
+// with that home's tabs; "Dashboard" returns to the normal portal content.
+// Tracks which home is selected separately (state.clientSelectedHomeId) from
+// the CRM-side state.selectedHomeId so a team member mid-drill-in on this
+// same client isn't affected. visibleHomeSubtabs()/visibleChecklistSubtabs()
+// already exclude Daily Inspection for state.role==="client" — read-only
+// behavior within each visible tab comes for free from estateCanEdit() being
+// false for that role.
+function clientPortalHomes(client){
+  ensureHomesSubscribed(client.id);
+  return (state.homesByClient[client.id]||[]).filter(h=>!h.archived);
+}
+function renderClientHomeNav(client, homes){
+  if(!homes.length) return "";
+  return `
+    <div class="nav-group-label">Your Homes</div>
+    <div class="nav-links">
+      <button class="${!state.clientSelectedHomeId?'active':''}" onclick="state.clientSelectedHomeId=null;render();">Dashboard</button>
+      ${homes.map(h=>`<button class="${state.clientSelectedHomeId===h.id?'active':''}" onclick="state.clientSelectedHomeId='${h.id}';state.homeSubTab='overview';render();">${escHtml(h.label||'Home')}</button>`).join("")}
+    </div>
+  `;
+}
+function renderClientHomeDetail(client, home){
+  ensureHomeFilesSubscribed(client.id, home.id);
+  if(!visibleHomeSubtabs().find(([key])=>key===state.homeSubTab)) state.homeSubTab = "overview";
+  return `
+    <h2>${escHtml(home.label||'Your home')}</h2>
+    ${home.address ? `<div class="small" style="margin:-10px 0 14px;">${escHtml(home.address)}</div>` : ""}
+    <div class="tabs">
+      ${visibleHomeSubtabs().map(([key,label])=>`<button class="${state.homeSubTab===key?'active':''}" onclick="state.homeSubTab='${key}';render();">${label}</button>`).join("")}
+    </div>
+    ${state.homeSubTab==="overview" ? renderEstateOverview(client.id, home.id, home) : ""}
+    ${state.homeSubTab==="checklist" ? renderEstateChecklist(client.id, home.id, home) : ""}
+    ${state.homeSubTab==="projects" ? renderEstateProjects(client.id, home.id, home) : ""}
+    ${state.homeSubTab==="utilities" ? renderEstateUtilities(client.id, home.id, home) : ""}
+    ${state.homeSubTab==="documents" ? renderEstateDocuments(client.id, home.id, home) : ""}
+    ${state.homeSubTab==="preferences" ? renderEstatePreferences(client.id, home.id, home) : ""}
+    ${state.homeSubTab==="supplies" ? renderEstateSupplies(client.id, home.id, home) : ""}
   `;
 }
 
@@ -4693,6 +4860,7 @@ function addHomeDailyUpdate(clientId, homeId){
 }
 function removeHomeDailyUpdate(clientId, homeId, id){
   saveChecklist(clientId, homeId, checklist=>{ checklist.dailyUpdates = checklist.dailyUpdates.filter(x=>x.id!==id); });
+  removePhotosForHomeTarget(clientId, homeId, "daily", id);
 }
 function updateHomeWeeklyField(clientId, homeId, key, value, isNum){
   saveChecklist(clientId, homeId, checklist=>{ checklist.weekly[key] = isNum ? (parseFloat(value)||0) : value; });
@@ -4740,12 +4908,18 @@ function updateHomeCalendarMonth(clientId, homeId, index, value){
 }
 
 const CHECKLIST_SUBTABS = [["daily","Daily"],["weekly","Weekly"],["monthly","Monthly"],["calendar","Calendar"]];
+// Daily Inspection is admin/team-only (matches estate-manager's original
+// homeowner role, which never saw it) — see visibleHomeSubtabs() for the
+// equivalent Financials exclusion at the tab-strip level above.
+function visibleChecklistSubtabs(){
+  return state.role==="client" ? CHECKLIST_SUBTABS.filter(([key])=>key!=="daily") : CHECKLIST_SUBTABS;
+}
 function renderEstateChecklist(clientId, homeId, home){
   const checklist = homeChecklist(home);
-  if(!CHECKLIST_SUBTABS.find(([key])=>key===state.homeChecklistSubTab)) state.homeChecklistSubTab = "daily";
+  if(!visibleChecklistSubtabs().find(([key])=>key===state.homeChecklistSubTab)) state.homeChecklistSubTab = state.role==="client" ? "weekly" : "daily";
   return `
     <div class="tabs" style="margin-bottom:10px;">
-      ${CHECKLIST_SUBTABS.map(([key,label])=>`<button class="${state.homeChecklistSubTab===key?'active':''}" onclick="state.homeChecklistSubTab='${key}';render();">${label}</button>`).join("")}
+      ${visibleChecklistSubtabs().map(([key,label])=>`<button class="${state.homeChecklistSubTab===key?'active':''}" onclick="state.homeChecklistSubTab='${key}';render();">${label}</button>`).join("")}
     </div>
     ${state.homeChecklistSubTab==="daily" ? renderEstateDaily(clientId, homeId, checklist) : ""}
     ${state.homeChecklistSubTab==="weekly" ? renderEstateWeekly(clientId, homeId, checklist) : ""}
@@ -4788,15 +4962,17 @@ function renderEstateDaily(clientId, homeId, checklist){
         <input id="new_update_note_${clientId}_${homeId}" placeholder="e.g. Light bulb replaced in foyer" style="flex:1;">
         <button class="secondary" onclick="addHomeDailyUpdate('${clientId}','${homeId}')">Add update</button>
       </div>
-      <div class="small" style="margin-bottom:8px;">Photo attachments on updates are coming in a follow-up (Documents &amp; Photos).</div>
       `:""}
       ${(checklist.dailyUpdates||[]).slice().sort((a,b)=>(b.createdAt||"").localeCompare(a.createdAt||"")).map(u=>`
-        <div class="list-item">
-          <div>
-            <div class="small" style="opacity:.7;">${escHtml((u.createdAt||"").replace("T"," ").slice(0,16))}</div>
-            <div>${escHtml(u.note||"")}</div>
+        <div class="list-item" style="flex-direction:column;align-items:stretch;">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;">
+            <div>
+              <div class="small" style="opacity:.7;">${escHtml((u.createdAt||"").replace("T"," ").slice(0,16))}</div>
+              <div>${escHtml(u.note||"")}</div>
+            </div>
+            ${canEdit?`<a href="#" onclick="removeHomeDailyUpdate('${clientId}','${homeId}','${u.id}');return false;">Remove</a>`:""}
           </div>
-          ${canEdit?`<a href="#" onclick="removeHomeDailyUpdate('${clientId}','${homeId}','${u.id}');return false;">Remove</a>`:""}
+          ${renderHomePhotoGallery(clientId, homeId, 'daily', u.id, canEdit)}
         </div>`).join("") || `<div class="small">No updates logged yet.</div>`}
     </div>
   `;
@@ -4888,6 +5064,429 @@ function renderEstateCalendar(clientId, homeId, checklist){
               : `<ul>${(c.items||"").split("\n").filter(Boolean).map(li=>`<li>${escHtml(li)}</li>`).join("")}</ul>`}
           </div>`).join("")}
       </div>
+    </div>
+  `;
+}
+
+// ---- Estate Manager: Projects ----
+// Ported from estate-manager/index.html (renderProjects). Photo galleries per
+// project are deferred to the Documents & Photos task (task 7).
+const PROJECT_STATUS_LEVELS = { ok:"var(--ok)", warn:"var(--warn)", danger:"var(--danger)" };
+function homeProjects(home){ return home.projects || []; }
+function saveProjects(clientId, homeId, updater){
+  const home = currentHome(clientId, homeId);
+  if(!home) return;
+  const projects = homeProjects(home).slice();
+  updater(projects);
+  upsertHome(clientId, homeId, { projects });
+}
+function addHomeProject(clientId, homeId){
+  saveProjects(clientId, homeId, projects=>{
+    projects.push({ id:newId("proj"), name:"New project", status:"Planning", statusLevel:"ok", vendor:"", budget:"", eta:"", nextStep:"" });
+  });
+}
+function updateHomeProject(clientId, homeId, id, key, value){
+  saveProjects(clientId, homeId, projects=>{
+    const p = projects.find(x=>x.id===id);
+    if(p) p[key] = value;
+  });
+}
+function removeHomeProject(clientId, homeId, id){
+  saveProjects(clientId, homeId, projects=>{
+    const idx = projects.findIndex(x=>x.id===id);
+    if(idx>-1) projects.splice(idx,1);
+  });
+  removePhotosForHomeTarget(clientId, homeId, "project", id);
+}
+function renderEstateProjects(clientId, homeId, home){
+  const canEdit = estateCanEdit();
+  const projects = homeProjects(home);
+  return `
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <h3>Active Projects</h3>
+        ${canEdit?`<button class="secondary" onclick="addHomeProject('${clientId}','${homeId}')">+ Add Project</button>`:""}
+      </div>
+      ${projects.map(p=>`
+        <div class="card" style="margin-top:10px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <h4 style="margin:0;">${canEdit?`<input value="${escHtml(p.name)}" onchange="updateHomeProject('${clientId}','${homeId}','${p.id}','name',this.value)">`:escHtml(p.name)}</h4>
+            <span class="badge" style="background:${PROJECT_STATUS_LEVELS[p.statusLevel]||PROJECT_STATUS_LEVELS.ok};margin:0;">${canEdit?`<input value="${escHtml(p.status)}" style="background:transparent;border:none;color:inherit;" onchange="updateHomeProject('${clientId}','${homeId}','${p.id}','status',this.value)">`:escHtml(p.status)}</span>
+          </div>
+          ${canEdit?`
+          <div class="row" style="margin-top:8px;">
+            <div><label class="small">Vendor</label><input value="${escHtml(p.vendor)}" onchange="updateHomeProject('${clientId}','${homeId}','${p.id}','vendor',this.value)"></div>
+            <div><label class="small">Budget</label><input value="${escHtml(p.budget)}" onchange="updateHomeProject('${clientId}','${homeId}','${p.id}','budget',this.value)"></div>
+            <div><label class="small">ETA</label><input value="${escHtml(p.eta)}" onchange="updateHomeProject('${clientId}','${homeId}','${p.id}','eta',this.value)"></div>
+            <div><label class="small">Status level</label>
+              <select onchange="updateHomeProject('${clientId}','${homeId}','${p.id}','statusLevel',this.value)">
+                <option value="ok" ${p.statusLevel==='ok'?'selected':''}>Good</option>
+                <option value="warn" ${p.statusLevel==='warn'?'selected':''}>Attention</option>
+                <option value="danger" ${p.statusLevel==='danger'?'selected':''}>Urgent</option>
+              </select>
+            </div>
+          </div>
+          <textarea style="width:100%;margin-top:8px;" placeholder="Next step" onchange="updateHomeProject('${clientId}','${homeId}','${p.id}','nextStep',this.value)">${escHtml(p.nextStep)}</textarea>
+          ${renderHomePhotoGallery(clientId, homeId, 'project', p.id, canEdit)}
+          <a href="#" style="display:inline-block;margin-top:6px;" onclick="removeHomeProject('${clientId}','${homeId}','${p.id}');return false;">Remove project</a>
+          `:`
+          <div class="small" style="margin-top:6px;">Vendor: ${escHtml(p.vendor)} &middot; Budget: ${escHtml(p.budget)} &middot; Est. complete: ${escHtml(p.eta)}</div>
+          <div style="margin-top:4px;">Next step: <b>${escHtml(p.nextStep)}</b></div>
+          ${renderHomePhotoGallery(clientId, homeId, 'project', p.id, canEdit)}
+          `}
+        </div>`).join("") || `<div class="small" style="margin-top:10px;">No active projects.</div>`}
+    </div>
+  `;
+}
+
+// ---- Estate Manager: Utilities & Services ----
+// Merges what used to be two separate tabs (Vendors & Recurring Services, and
+// a raw Financials transaction ledger) into one guided reference: for each
+// recurring bill/service, who's the provider, what's the login, who's
+// responsible, and what it costs. Not a bookkeeping log — see CLAUDE.md/plan
+// notes for why the ledger was dropped. Row shape: {name, company, loginInfo,
+// responsibleParty, cost, frequency, directoryVendorId}. Falls back to the
+// pre-merge {service, company, contact, schedule} shape (itself migrated from
+// a client's legacy flat vendors[] field — see addHome) for any home created
+// before this merge; first edit upgrades it to the new shape on save.
+function homeUtilities(home){
+  if(home.utilities) return home.utilities;
+  return (home.vendors||[]).map(v=>({
+    name: v.service!=null ? v.service : (v.name||''),
+    company: v.company!=null ? v.company : (v.name||''),
+    loginInfo: '',
+    responsibleParty: v.contact!=null ? v.contact : (v.phone||''),
+    cost: '',
+    frequency: v.schedule||'',
+    directoryVendorId: v.directoryVendorId||null,
+  }));
+}
+function saveUtilities(clientId, homeId, updater){
+  const home = currentHome(clientId, homeId);
+  if(!home) return;
+  const utilities = homeUtilities(home).map(u=>({ ...u }));
+  updater(utilities);
+  upsertHome(clientId, homeId, { utilities });
+}
+function addHomeUtility(clientId, homeId){
+  const d = clientDraft(clientId);
+  const name = (d.huName||"").trim();
+  const company = (d.huCompany||"").trim();
+  const loginInfo = (d.huLogin||"").trim();
+  const responsibleParty = (d.huResponsible||"").trim();
+  const cost = (d.huCost||"").trim();
+  const frequency = (d.huFrequency||"").trim();
+  if(!name && !company){ alert("Please enter at least a name or company."); return; }
+  saveUtilities(clientId, homeId, utilities=>{ utilities.push({ name, company, loginInfo, responsibleParty, cost, frequency, directoryVendorId:null }); });
+  d.huName = ""; d.huCompany = ""; d.huLogin = ""; d.huResponsible = ""; d.huCost = ""; d.huFrequency = "";
+}
+function updateHomeUtility(clientId, homeId, index, field, value){
+  saveUtilities(clientId, homeId, utilities=>{ if(utilities[index]) utilities[index][field] = value; });
+}
+function removeHomeUtility(clientId, homeId, index){
+  saveUtilities(clientId, homeId, utilities=>{ utilities.splice(index,1); });
+}
+function renderEstateUtilities(clientId, homeId, home){
+  const canEdit = estateCanEdit();
+  const utilities = homeUtilities(home);
+  const d = clientDraft(clientId);
+  return `
+    <div class="card">
+      <h3>Utilities &amp; Services</h3>
+      <div class="small" style="margin-bottom:8px;">Electric, Water, WiFi, Lawncare, Maid, Christmas Lights, etc. — who the provider is, the login, who's responsible, and what it costs.</div>
+      ${utilities.map((u,i)=>{
+        const linked = u.directoryVendorId ? (state.vendors||[]).find(dv=>dv.id===u.directoryVendorId) : null;
+        return `
+        <div style="margin-bottom:10px;padding-bottom:10px;border-bottom:1px solid var(--cream-dark);">
+          ${canEdit?`
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <input value="${escHtml(u.name||'')}" placeholder="Name — e.g. Electric" style="max-width:150px;" onchange="updateHomeUtility('${clientId}','${homeId}',${i},'name',this.value)">
+            <input value="${escHtml(u.company||'')}" placeholder="Company" style="max-width:150px;" onchange="updateHomeUtility('${clientId}','${homeId}',${i},'company',this.value)">
+            <input value="${escHtml(u.responsibleParty||'')}" placeholder="Who's responsible (name, phone, or email)" style="max-width:200px;" onchange="updateHomeUtility('${clientId}','${homeId}',${i},'responsibleParty',this.value)">
+            <a href="#" onclick="removeHomeUtility('${clientId}','${homeId}',${i});return false;">Remove</a>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px;">
+            <input value="${escHtml(u.loginInfo||'')}" placeholder="Login / account info" style="min-width:220px;" onchange="updateHomeUtility('${clientId}','${homeId}',${i},'loginInfo',this.value)">
+            <input value="${escHtml(u.cost||'')}" placeholder="Cost — e.g. $140/mo" style="max-width:150px;" onchange="updateHomeUtility('${clientId}','${homeId}',${i},'cost',this.value)">
+            <input value="${escHtml(u.frequency||'')}" placeholder="Frequency — e.g. Every Monday, Annually in November" style="min-width:220px;" onchange="updateHomeUtility('${clientId}','${homeId}',${i},'frequency',this.value)">
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;margin-top:6px;flex-wrap:wrap;">
+            <label class="small">Company directory</label>
+            <select onchange="updateHomeUtility('${clientId}','${homeId}',${i},'directoryVendorId',this.value||null)">
+              <option value="">— Not linked / one-off —</option>
+              ${(state.vendors||[]).slice().sort((a,b)=>(a.name||'').localeCompare(b.name||'')).map(dv=>`<option value="${dv.id}" ${u.directoryVendorId===dv.id?'selected':''}>${escHtml(dv.name||'(unnamed)')}${dv.profession?' — '+escHtml(dv.profession):''}</option>`).join("")}
+            </select>
+            ${linked ? `<span class="small">${linked.rating?'&#9733;'.repeat(linked.rating):'Not rated'}${linked.commissionPercent!=null?' &middot; '+linked.commissionPercent+'% commission':''}</span>` : ""}
+          </div>
+          `:`
+          <div><b>${escHtml(u.name||'')}</b>${u.company?' — '+escHtml(u.company):''}${u.cost?' &middot; '+escHtml(u.cost):''}</div>
+          <div class="small">${escHtml(u.responsibleParty||'')}${u.frequency?' &middot; '+escHtml(u.frequency):''}</div>
+          ${u.loginInfo?`<div class="small">Login: ${escHtml(u.loginInfo)}</div>`:""}
+          `}
+        </div>`;
+      }).join("") || `<div class="small">No utilities or services on file yet.</div>`}
+      ${canEdit?`
+      <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap;">
+        <input value="${escHtml(d.huName||'')}" oninput="clientDraft('${clientId}').huName=this.value" placeholder="Name — e.g. Electric" style="max-width:150px;">
+        <input value="${escHtml(d.huCompany||'')}" oninput="clientDraft('${clientId}').huCompany=this.value" placeholder="Company" style="max-width:150px;">
+        <input value="${escHtml(d.huResponsible||'')}" oninput="clientDraft('${clientId}').huResponsible=this.value" placeholder="Who's responsible" style="max-width:180px;">
+        <input value="${escHtml(d.huLogin||'')}" oninput="clientDraft('${clientId}').huLogin=this.value" placeholder="Login / account info" style="min-width:200px;">
+        <input value="${escHtml(d.huCost||'')}" oninput="clientDraft('${clientId}').huCost=this.value" placeholder="Cost — e.g. $140/mo" style="max-width:150px;">
+        <input value="${escHtml(d.huFrequency||'')}" oninput="clientDraft('${clientId}').huFrequency=this.value" placeholder="Frequency" style="min-width:180px;">
+        <button class="secondary" onclick="addHomeUtility('${clientId}','${homeId}')">Add</button>
+      </div>`:""}
+    </div>
+  `;
+}
+
+// ---- Estate Manager: Documents & Photos ----
+// Ported from estate-manager/index.html (renderDocuments + the photo-gallery
+// helpers it shares with Projects/Checklist). No Storage bucket (Blaze plan
+// not wired up here either) — files are read client-side, compressed if an
+// image, and stored as a data URL in their own documentFiles/{docId} or
+// photos/{photoId} doc under this home, reusing tmc-ops' own
+// readAndCompressImage/readFileAsDataURL helpers so a handful of attachments
+// can never bloat the home doc itself past Firestore's ~1MB cap.
+const MAX_DOC_FILE_BYTES = 700000; // ~700KB original — base64 inflates ~37%, keeps it under Firestore's ~1MB doc cap
+function homeDocuments(home){ return home.documents || []; }
+function saveHomeDocuments(clientId, homeId, updater){
+  const home = currentHome(clientId, homeId);
+  if(!home) return;
+  const documents = homeDocuments(home).map(d=>({ ...d }));
+  updater(documents);
+  upsertHome(clientId, homeId, { documents });
+}
+function addHomeDocument(clientId, homeId){
+  saveHomeDocuments(clientId, homeId, documents=>{ documents.push({ id:newId("doc"), name:"New document", status:"requested" }); });
+}
+function removeHomeDocument(clientId, homeId, id){
+  saveHomeDocuments(clientId, homeId, documents=>{
+    const idx = documents.findIndex(x=>x.id===id);
+    if(idx>-1) documents.splice(idx,1);
+  });
+  removeHomeDocumentFile(clientId, homeId, id);
+}
+function updateHomeDocName(clientId, homeId, id, value){
+  saveHomeDocuments(clientId, homeId, documents=>{ const d = documents.find(x=>x.id===id); if(d) d.name = value; });
+}
+function toggleHomeDocStatus(clientId, homeId, id){
+  saveHomeDocuments(clientId, homeId, documents=>{ const d = documents.find(x=>x.id===id); if(d) d.status = d.status==="on_file" ? "requested" : "on_file"; });
+}
+async function uploadHomeDocumentFile(clientId, homeId, id, file){
+  if(!file) return;
+  if(!db){ alert("Not connected right now — check your connection and try again."); return; }
+  let dataUrl;
+  try{
+    if(file.type.startsWith("image/")){
+      dataUrl = await readAndCompressImage(file, 1600, 0.8);
+    } else {
+      if(file.size > MAX_DOC_FILE_BYTES){
+        alert(`That file is too big (${Math.round(file.size/1000)}KB) — files are capped around ${Math.round(MAX_DOC_FILE_BYTES/1000)}KB since there's no separate file storage plan yet. Try a smaller file or a scanned/compressed copy.`);
+        return;
+      }
+      dataUrl = await readFileAsDataURL(file);
+    }
+  }catch(e){
+    console.warn("File read failed:", e);
+    alert("Couldn't read that file.");
+    return;
+  }
+  homeDocFilesCol(clientId, homeId).doc(id).set({
+    name: file.name, type: file.type || "application/octet-stream",
+    dataUrl, uploadedAt: new Date().toISOString()
+  }).then(()=>{
+    toggleHomeDocStatusTo(clientId, homeId, id, "on_file");
+  }).catch(err=>{
+    console.warn("Upload failed:", err);
+    alert("Upload didn't go through — " + err.message);
+  });
+}
+function toggleHomeDocStatusTo(clientId, homeId, id, status){
+  saveHomeDocuments(clientId, homeId, documents=>{ const d = documents.find(x=>x.id===id); if(d) d.status = status; });
+}
+function removeHomeDocumentFile(clientId, homeId, id){
+  if(!db) return;
+  homeDocFilesCol(clientId, homeId).doc(id).delete().catch(err=>console.warn("File delete failed:", err));
+}
+function renderEstateDocuments(clientId, homeId, home){
+  const canEdit = estateCanEdit();
+  const documents = homeDocuments(home);
+  const files = state.homeDocFilesByHome[homeId] || {};
+  return `
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <h3>Home Documents</h3>
+        ${canEdit?`<button class="secondary" onclick="addHomeDocument('${clientId}','${homeId}')">+ Add Document</button>`:""}
+      </div>
+      <div class="small" style="margin-bottom:8px;">The digital home binder — everything in one place.</div>
+      ${documents.map(d=>{
+        const f = files[d.id];
+        return `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 0;border-bottom:1px solid var(--cream-dark);">
+          <div style="display:flex;align-items:center;gap:8px;flex:1;min-width:160px;">
+            ${canEdit?`<input value="${escHtml(d.name)}" onchange="updateHomeDocName('${clientId}','${homeId}','${d.id}',this.value)">`:`<span>${escHtml(d.name)}</span>`}
+            <span class="badge" style="background:${d.status==='on_file'?'var(--ok)':'var(--warn)'};cursor:${canEdit?'pointer':'default'};white-space:nowrap;" ${canEdit?`onclick="toggleHomeDocStatus('${clientId}','${homeId}','${d.id}')"`:""}>${d.status==='on_file'?'On file':'Requested'}</span>
+            ${canEdit?`<a href="#" onclick="removeHomeDocument('${clientId}','${homeId}','${d.id}');return false;">Remove</a>`:""}
+          </div>
+          <div>
+            ${f ? `
+              <a href="${f.dataUrl}" target="_blank" rel="noopener" download="${escHtml(f.name)}">View — ${escHtml(f.name||'file')}</a>
+              ${canEdit?`<label class="secondary" style="margin-left:8px;cursor:pointer;">Replace<input type="file" style="display:none;" onchange="uploadHomeDocumentFile('${clientId}','${homeId}','${d.id}', this.files[0])"></label>`:""}
+            ` : (canEdit ? `<label class="secondary" style="cursor:pointer;">Upload file<input type="file" style="display:none;" onchange="uploadHomeDocumentFile('${clientId}','${homeId}','${d.id}', this.files[0])"></label>` : `<span class="small">Not uploaded yet</span>`)}
+          </div>
+        </div>`;
+      }).join("") || `<div class="small">No documents on file.</div>`}
+    </div>
+  `;
+}
+
+// ---- Photo galleries (check-in updates, project activity) — shared by the
+// Checklist and Projects sections above. ----
+async function uploadHomePhoto(clientId, homeId, targetType, targetId, file, caption){
+  if(!file) return;
+  if(!db){ alert("Not connected right now — check your connection and try again."); return; }
+  let dataUrl;
+  try{
+    dataUrl = await readAndCompressImage(file, 1200, 0.72);
+  }catch(e){
+    console.warn("Photo read failed:", e);
+    alert("Couldn't read that photo — make sure it's an image file.");
+    return;
+  }
+  const id = newId("photo");
+  homePhotosCol(clientId, homeId).doc(id).set({
+    targetType, targetId, caption: caption||"", dataUrl, uploadedAt: new Date().toISOString()
+  }).catch(err=>{
+    console.warn("Photo upload failed:", err);
+    alert("Upload didn't go through — " + err.message);
+  });
+}
+function handleHomeGalleryUpload(clientId, homeId, targetType, targetId, file){
+  if(!file) return;
+  const caption = window.prompt("Caption for this photo? (optional)", "") || "";
+  uploadHomePhoto(clientId, homeId, targetType, targetId, file, caption);
+}
+function removeHomePhoto(clientId, homeId, id){
+  if(!db) return;
+  homePhotosCol(clientId, homeId).doc(id).delete().catch(err=>console.warn("Photo delete failed:", err));
+}
+function removePhotosForHomeTarget(clientId, homeId, targetType, targetId){
+  const photos = state.homePhotosByHome[homeId] || {};
+  Object.keys(photos).forEach(id=>{
+    const p = photos[id];
+    if(p.targetType===targetType && p.targetId===targetId) removeHomePhoto(clientId, homeId, id);
+  });
+}
+function renderHomePhotoGallery(clientId, homeId, targetType, targetId, canEdit){
+  const all = state.homePhotosByHome[homeId] || {};
+  const photos = Object.keys(all).map(id=>({id, ...all[id]}))
+    .filter(p=>p.targetType===targetType && p.targetId===targetId)
+    .sort((a,b)=>(b.uploadedAt||"").localeCompare(a.uploadedAt||""));
+  if(!photos.length && !canEdit) return "";
+  return `
+    <div class="row" style="margin-top:8px;flex-wrap:wrap;">
+      ${photos.map(p=>`
+        <div style="width:90px;">
+          <a href="${p.dataUrl}" target="_blank" rel="noopener"><img src="${p.dataUrl}" alt="${escHtml(p.caption||'Photo')}" style="width:90px;height:90px;object-fit:cover;border-radius:4px;"></a>
+          ${p.caption?`<div class="small" style="text-align:center;" title="${escHtml(p.caption)}">${escHtml(p.caption)}</div>`:""}
+          ${canEdit?`<a href="#" style="display:block;text-align:center;" onclick="removeHomePhoto('${clientId}','${homeId}','${p.id}');return false;">Remove</a>`:""}
+        </div>`).join("")}
+      ${canEdit?`<label class="secondary" style="width:90px;height:90px;display:flex;align-items:center;justify-content:center;text-align:center;cursor:pointer;">+ Photo<input type="file" accept="image/*" style="display:none;" onchange="handleHomeGalleryUpload('${clientId}','${homeId}','${targetType}','${targetId}', this.files[0])"></label>`:""}
+    </div>`;
+}
+
+// ---- Estate Manager: Preferences ("House Bible") ----
+// Ported from estate-manager/index.html (renderPreferences). Simple
+// key/value rows, same shape as the source.
+function homePreferences(home){ return home.preferences || []; }
+function savePreferences(clientId, homeId, updater){
+  const home = currentHome(clientId, homeId);
+  if(!home) return;
+  const preferences = homePreferences(home).map(p=>({ ...p }));
+  updater(preferences);
+  upsertHome(clientId, homeId, { preferences });
+}
+function addHomePreference(clientId, homeId){
+  savePreferences(clientId, homeId, preferences=>{ preferences.push({ id:newId("pr"), key:"New preference", value:"" }); });
+}
+function updateHomePreference(clientId, homeId, id, field, value){
+  savePreferences(clientId, homeId, preferences=>{ const p = preferences.find(x=>x.id===id); if(p) p[field] = value; });
+}
+function removeHomePreference(clientId, homeId, id){
+  savePreferences(clientId, homeId, preferences=>{
+    const idx = preferences.findIndex(x=>x.id===id);
+    if(idx>-1) preferences.splice(idx,1);
+  });
+}
+function renderEstatePreferences(clientId, homeId, home){
+  const canEdit = estateCanEdit();
+  const preferences = homePreferences(home);
+  return `
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <h3>Owner Preferences</h3>
+        ${canEdit?`<button class="secondary" onclick="addHomePreference('${clientId}','${homeId}')">+ Add Preference</button>`:""}
+      </div>
+      <div class="small" style="margin-bottom:8px;">The House Bible — so every visit meets the same standard.</div>
+      ${preferences.map(p=>`
+        <div class="row" style="align-items:center;">
+          ${canEdit?`<input value="${escHtml(p.key)}" style="max-width:220px;" onchange="updateHomePreference('${clientId}','${homeId}','${p.id}','key',this.value)">`:`<b style="min-width:220px;display:inline-block;">${escHtml(p.key)}</b>`}
+          ${canEdit?`<input value="${escHtml(p.value)}" style="flex:1;" onchange="updateHomePreference('${clientId}','${homeId}','${p.id}','value',this.value)">`:`<span>${escHtml(p.value)}</span>`}
+          ${canEdit?`<a href="#" onclick="removeHomePreference('${clientId}','${homeId}','${p.id}');return false;">Remove</a>`:""}
+        </div>`).join("") || `<div class="small">No preferences on file.</div>`}
+    </div>
+  `;
+}
+
+// ---- Estate Manager: Supplies & Groceries ----
+// Ported from estate-manager/index.html (renderSupplies).
+const SUPPLY_CATEGORIES = [["household","Household Basics"],["kitchen","Kitchen Basics"]];
+function homeSupplies(home){
+  const s = home.supplies || {};
+  return { household: s.household||[], kitchen: s.kitchen||[] };
+}
+function saveSupplies(clientId, homeId, updater){
+  const home = currentHome(clientId, homeId);
+  if(!home) return;
+  const supplies = homeSupplies(home);
+  supplies.household = supplies.household.map(x=>({ ...x }));
+  supplies.kitchen = supplies.kitchen.map(x=>({ ...x }));
+  updater(supplies);
+  upsertHome(clientId, homeId, { supplies });
+}
+function addHomeSupplyItem(clientId, homeId, category){
+  saveSupplies(clientId, homeId, supplies=>{ supplies[category].push({ id:newId("sup"), item:"New item", brand:"" }); });
+}
+function updateHomeSupplyItem(clientId, homeId, category, id, field, value){
+  saveSupplies(clientId, homeId, supplies=>{ const item = supplies[category].find(x=>x.id===id); if(item) item[field] = value; });
+}
+function removeHomeSupplyItem(clientId, homeId, category, id){
+  saveSupplies(clientId, homeId, supplies=>{
+    const idx = supplies[category].findIndex(x=>x.id===id);
+    if(idx>-1) supplies[category].splice(idx,1);
+  });
+}
+function renderEstateSupplies(clientId, homeId, home){
+  const canEdit = estateCanEdit();
+  const supplies = homeSupplies(home);
+  return `
+    <div class="small" style="margin-bottom:8px;">The standing restock list, with preferred brands — so nothing runs out unnoticed.</div>
+    <div class="row" style="align-items:flex-start;">
+      ${SUPPLY_CATEGORIES.map(([key,label])=>`
+        <div class="card" style="flex:1;min-width:260px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <h3>${label}</h3>
+            ${canEdit?`<button class="secondary" onclick="addHomeSupplyItem('${clientId}','${homeId}','${key}')">+ Add</button>`:""}
+          </div>
+          <table style="width:100%;">
+            <tr><th>Item</th><th>Preferred Brand</th>${canEdit?"<th></th>":""}</tr>
+            ${supplies[key].map(s=>`<tr>
+              <td>${canEdit?`<input value="${escHtml(s.item)}" onchange="updateHomeSupplyItem('${clientId}','${homeId}','${key}','${s.id}','item',this.value)">`:escHtml(s.item)}</td>
+              <td>${canEdit?`<input value="${escHtml(s.brand)}" onchange="updateHomeSupplyItem('${clientId}','${homeId}','${key}','${s.id}','brand',this.value)">`:(s.brand?escHtml(s.brand):`<span class="small">Any</span>`)}</td>
+              ${canEdit?`<td><a href="#" onclick="removeHomeSupplyItem('${clientId}','${homeId}','${key}','${s.id}');return false;">Remove</a></td>`:""}
+            </tr>`).join("") || `<tr><td colspan="3" class="small">Nothing on the list.</td></tr>`}
+          </table>
+        </div>`).join("")}
     </div>
   `;
 }
@@ -9502,6 +10101,11 @@ function renderProfileSection(key, title, bodyHtml){
   `;
 }
 function renderClientProfile(client){
+  // Subscribed defensively here (not just when the Estate Manager subtab is
+  // opened) so clientHasEstateHomes below is accurate even if staff view
+  // Profile first — ensureHomesSubscribed no-ops after the first call.
+  ensureHomesSubscribed(client.id);
+  const estateHomes = clientHasEstateHomes(client.id);
   const p = client.profile || {};
   const serviceType = p.serviceType || "home";
   const showHome = serviceType==="home" || serviceType==="both";
@@ -9567,13 +10171,15 @@ function renderClientProfile(client){
         <button class="secondary" onclick="addFamilyMember('${client.id}')">Add</button>
       </div>
     </div>
+    ${estateHomes ? `<div class="small" style="margin-top:12px;color:#8a7a72;">Home access, weekly schedule, pets, other preferences, budget notes, and off-limits items for this client now live under the Estate Manager tab (per-home, since they can differ by property).</div>` : `
     <div class="row" style="margin-top:12px;">
       <div><label class="small">Home access (hidden key, door code, alarm code, parking, etc.)</label><textarea id="prof_homeAccess_${client.id}" onchange="updateProfileField('${client.id}','homeAccess',this.value)">${p.homeAccess||''}</textarea></div>
-    </div>
+    </div>`}
     <div style="margin-top:12px;">
       <label class="small">Top 3 priorities to start with</label>
       ${[0,1,2].map(i=>`<input id="prof_priority_${i}_${client.id}" style="margin-top:4px;" placeholder="Priority ${i+1}" value="${priorities[i]||''}" onchange="updatePriority('${client.id}',${i},this.value)">`).join("")}
     </div>
+    ${estateHomes ? "" : `
     <div class="row" style="margin-top:12px;">
       <div><label class="small">Weekly schedule</label><textarea id="prof_weeklySchedule_${client.id}" onchange="updateProfileField('${client.id}','weeklySchedule',this.value)">${p.weeklySchedule||''}</textarea></div>
     </div>
@@ -9582,16 +10188,17 @@ function renderClientProfile(client){
     </div>
     <div class="row" style="margin-top:12px;">
       <div><label class="small">Other preferences (groceries, communication style, etc.)</label><textarea id="prof_specialPreferences_${client.id}" onchange="updateProfileField('${client.id}','specialPreferences',this.value)">${p.specialPreferences||''}</textarea></div>
-    </div>
+    </div>`}
     <div class="row" style="margin-top:12px;">
       <div><label class="small">Preferred communication (method & best times to reach them)</label><input id="prof_communicationPreference_${client.id}" value="${p.communicationPreference||''}" onchange="updateProfileField('${client.id}','communicationPreference',this.value)"></div>
     </div>
+    ${estateHomes ? "" : `
     <div class="row" style="margin-top:12px;">
       <div><label class="small">Budget / reimbursement notes</label><textarea id="prof_budgetNotes_${client.id}" onchange="updateProfileField('${client.id}','budgetNotes',this.value)">${p.budgetNotes||''}</textarea></div>
     </div>
     <div class="row" style="margin-top:12px;">
       <div><label class="small">Off-limits / things to avoid</label><textarea id="prof_offLimits_${client.id}" onchange="updateProfileField('${client.id}','offLimits',this.value)">${p.offLimits||''}</textarea></div>
-    </div>
+    </div>`}
   `;
 
   const businessBody = `
@@ -9768,7 +10375,7 @@ function renderClientProfile(client){
   const customizeBody = `
     <div class="small" style="margin-bottom:8px;">Uncheck anything that doesn't apply to this client — it disappears from the list below. Nothing is deleted, just hidden, and you can turn it back on anytime.</div>
     <div style="display:flex;flex-wrap:wrap;gap:8px 20px;">
-      ${PROFILE_SECTION_LIST.filter(([key])=>(key!=="home"||showHome)&&(key!=="business"||showBusiness)).map(([key,label])=>`
+      ${PROFILE_SECTION_LIST.filter(([key])=>(key!=="home"||showHome)&&(key!=="business"||showBusiness)&&(!estateHomes||(key!=="vendors"&&key!=="homeInspection"))).map(([key,label])=>`
         <label class="small" style="display:flex;align-items:center;gap:6px;"><input type="checkbox" ${hidden(key)?'':'checked'} onchange="toggleClientSectionVisibility('${client.id}','${key}')"> ${label}</label>
       `).join("")}
     </div>
@@ -9785,8 +10392,9 @@ function renderClientProfile(client){
       ${hidden("visit") ? "" : renderProfileSection("visit", "1. Client & Visit Details", visitBody)}
       ${!showHome||hidden("home") ? "" : renderProfileSection("home", "2. Home Onboarding", homeBody)}
       ${!showBusiness||hidden("business") ? "" : renderProfileSection("business", "3. Business Onboarding", businessBody)}
-      ${hidden("vendors") ? "" : renderProfileSection("vendors", "4. Vendors & Recurring Services", vendorsBody)}
-      ${hidden("homeInspection") ? "" : renderProfileSection("homeInspection", "5. Home Inspection Calendar", homeInspectionBody)}
+      ${hidden("vendors")||estateHomes ? "" : renderProfileSection("vendors", "4. Vendors & Recurring Services", vendorsBody)}
+      ${hidden("homeInspection")||estateHomes ? "" : renderProfileSection("homeInspection", "5. Home Inspection Calendar", homeInspectionBody)}
+      ${estateHomes ? `<div class="small" style="margin:-6px 0 10px;color:#8a7a72;">Vendors and the inspection calendar for this client now live under the Estate Manager tab.</div>` : ""}
       ${hidden("dates") ? "" : renderProfileSection("dates", "6. Birthdays & Special Dates", datesBody)}
       ${hidden("info") ? "" : renderProfileSection("info", "7. Important Info & Logins", infoBody)}
       ${hidden("notes") ? "" : renderProfileSection("notes", "8. Client Notes", notesBody)}
@@ -14813,20 +15421,28 @@ function renderClientPortal(){
   const isSigned = !!(client.contractSigned || client.contractSignedExternally);
   const show = key => portalShows(client, key);
   const personName = currentPortalUserName();
+  ensureHomesSubscribed(client.id); // so clientHasEstateHomes below is accurate even if the estateManager portal section is toggled off
+  const estateHomes = show("estateManager") ? clientPortalHomes(client) : [];
+  if(state.clientSelectedHomeId && !estateHomes.find(h=>h.id===state.clientSelectedHomeId)){
+    state.clientSelectedHomeId = null; // stale id (e.g. left over from another client) — fall back to Dashboard
+  }
+  const selectedHome = state.clientSelectedHomeId ? estateHomes.find(h=>h.id===state.clientSelectedHomeId) : null;
   return app.innerHTML = `
     <div class="app-shell">
       <div class="sidebar">
         <div class="logo">TMC Portal</div>
         <div class="who">${escHtml(client.name)}${personName!==client.name ? `<div class="small" style="color:#e8d9cf;">Signed in as ${escHtml(personName)}</div>` : ""}<div><a href="#" onclick="logout();return false;" style="color:#e8d9cf;">Log out</a></div></div>
+        ${renderClientHomeNav(client, estateHomes)}
       </div>
       <div class="main">
+        ${selectedHome ? renderClientHomeDetail(client, selectedHome) : `
         <h2>Welcome, ${escHtml(personName)}</h2>
         ${termEnd && isMembershipClient(client) && show("membership") ? `<div class="small" style="margin:-6px 0 12px;">Your current term ends <strong>${termEnd.toLocaleDateString()}</strong>${notice && noticeDays!==null && noticeDays>=0 ? ` · cancellation notice due by ${notice.toLocaleDateString()}` : ''}</div>` : ""}
-        ${show("links") && (client.portalLinks||[]).some(l=>safePortalUrl(l.url)) ? `
+        ${show("links") && (client.portalLinks||[]).some(l=>safePortalUrl(l.url) && !isEstateManagerPortalLink(l)) ? `
         <div class="card">
           <h3>Your links</h3>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            ${(client.portalLinks||[]).filter(l=>safePortalUrl(l.url)).map(l=>`<a href="${escHtml(safePortalUrl(l.url))}" target="_blank" rel="noopener"><button>${escHtml(l.label||'Open')} ↗</button></a>`).join("")}
+            ${(client.portalLinks||[]).filter(l=>safePortalUrl(l.url) && !isEstateManagerPortalLink(l)).map(l=>`<a href="${escHtml(safePortalUrl(l.url))}" target="_blank" rel="noopener"><button>${escHtml(l.label||'Open')} ↗</button></a>`).join("")}
           </div>
         </div>
         ` : ""}
@@ -15002,7 +15618,7 @@ function renderClientPortal(){
           <div class="small" style="margin-bottom:8px;">Refer someone who signs a 3-month term or longer and earn 20% off one month of your own service.</div>
           <div class="small">${discountStatus.earned} referral${discountStatus.earned===1?'':'s'} qualified so far &middot; ${discountStatus.redeemed} discount month${discountStatus.redeemed===1?'':'s'} used &middot; <strong>${discountStatus.available} available</strong></div>
         </div>` : ""}
-        ${show("vendors") ? `<div class="card">
+        ${show("vendors") && !clientHasEstateHomes(client.id) ? `<div class="card">
           <h3>Vendors & inspections</h3>
           ${(client.vendors||[]).map(v=>{
             const company = v.company!=null ? v.company : (v.name||'');
@@ -15020,6 +15636,7 @@ function renderClientPortal(){
           ${(client.notes||[]).slice().reverse().slice(0,10).map(n=>`<div class="list-item"><div>${n.text}</div><span class="small">${new Date(n.date).toLocaleDateString()}</span></div>`).join("") || `<div class="small">No activity yet.</div>`}
         </div>` : ""}
         ` : ""}
+        `}
       </div>
     </div>
   `;
