@@ -5232,9 +5232,11 @@ function navButton(key, label){
 function renderAppShell(){
   const isContentCreator = state.role==="team" && state.currentAssistant && state.currentAssistant.isContentCreator;
   // Admin's own list grouped into sections — 17 same-level items in one flat
-  // list was hard to scan for anything beyond the first few. Team/Content
-  // Creator lists stay short enough (5-7 items) that grouping them wouldn't
-  // add anything, so they stay as one unlabeled group (no header renders).
+  // list was hard to scan for anything beyond the first few. Tori/Heidi's
+  // nav grew to a similar length once they got Touchpoints/Renewals Board/
+  // Payroll/Reports/Renewals/Org Chart/Goals, so they get the same grouped
+  // treatment. Everyone else's Team/Content Creator list stays short enough
+  // (5-7 items) that grouping it wouldn't add anything.
   const tabGroups = isContentCreator
     ? [{ label:null, tabs:[["content","Content Calendar"],["tmcBrain","TMC Brain"],["techSupport","Tech Support"]] }]
     : state.role==="admin"
@@ -5246,11 +5248,15 @@ function renderAppShell(){
         { label:"Growth", tabs:[["leads","Lead Organizer"],["vendors","Vendors"],["scorecard","Scorecard"],["content","Content Calendar"]] },
         { label:"Team", tabs:[["onboarding","Onboarding"],["team","Team"],["orgchart","Org Chart"],["goals","Goals"],["techSupport","Tech Support"]] }
       ]
+    : canSeeRenewalWork()
+    ? [
+        { label:"Work", tabs:[["dashboard","Dashboard"],["tmcBrain","TMC Brain"],["clients","Clients"],["kanban","Task Board"],["calendar","Calendar"],["time","Time Tracking"],["vendors","Vendors"],["vendorTickets","Vendor Requests"],["touchpoints","Touchpoints"],["renewalsBoard","Renewals Board"]] },
+        { label:"Money", tabs:[["payroll","Payroll"],["reports","Reports"],["renewals","Renewals"],...(canLogOutreach() ? [["cardPurchases","Card Purchases"]] : [])] },
+        { label:"Team", tabs:[["orgchart","Org Chart"],["goals","Goals"],["team","Team"],["onboarding","Onboarding"],["techSupport","Tech Support"]] }
+      ]
     : [{ label:null, tabs:[["dashboard","Dashboard"],["tmcBrain","TMC Brain"],["clients","Clients"],["kanban","Task Board"],["calendar","Calendar"],["time","Time Tracking"],["vendors","Vendors"],["vendorTickets","Vendor Requests"],
-       ...(canSeeRenewalWork() ? [["touchpoints","Touchpoints"],["renewalsBoard","Renewals Board"],["payroll","Payroll"],["reports","Reports"],["renewals","Renewals"],["orgchart","Org Chart"]] : []),
-       ...(canLogOutreach() ? [["cardPurchases","Card Purchases"]] : []),
        ["team","Team"],["onboarding","Onboarding"],
-       ...((isDevDirector()||canSeeRenewalWork()) ? [["goals","Goals"]] : []), ["techSupport","Tech Support"]] }];
+       ...(isDevDirector() ? [["goals","Goals"]] : []), ["techSupport","Tech Support"]] }];
 
   app.innerHTML = `
     <div class="app-shell">
