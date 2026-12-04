@@ -8635,6 +8635,7 @@ function renderTeamDashboard(){
     </div>` : ""}
     ${renderTeamMemoCard()}
     ${state.currentAssistant && state.currentAssistant.isOpsLead ? renderOpsLeadColumn(state.currentAssistant, opsLeadDashboardData()) : ""}
+    ${state.currentAssistant && state.currentAssistant.isDocsLead ? renderNotRenewingCard() : ""}
     ${state.currentAssistant && state.currentAssistant.isDocsLead ? renderDocsLeadColumn(state.currentAssistant, docsLeadDashboardData()) : ""}
     ${renderClientRequestsCard(myPending, { title: "Requests awaiting your review" })}
     ${myEntry ? `
