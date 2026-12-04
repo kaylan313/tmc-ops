@@ -1897,10 +1897,12 @@ function tierAlert(client){
   if(!hit) return null;
   const level = hit>=100 ? "danger" : hit>=90 ? "danger" : hit>=75 ? "warn" : "warn";
   const overage = overageFor(client);
+  const period = currentBillingPeriod(client);
   return { pct: Math.round(pct), used: used.toFixed(1), pkg, level,
     text: client.name + " is at " + Math.round(pct) + "% of package (" + used.toFixed(1) + "/" + pkg + " hrs)" +
       (overage.overHours>0 ? " — $" + overage.amount.toFixed(2) + " overage to bill"
-        : pct>=90 ? " — " + Math.max(0, pkg-used).toFixed(1) + " hrs left before overage" : "") };
+        : pct>=90 ? " — " + Math.max(0, pkg-used).toFixed(1) + " hrs left before overage" : "") +
+      (period ? " · period ends " + period.end.toLocaleDateString() : "") };
 }
 // 7 days or fewer left in a client's current billing/hours cycle (NOT their
 // overall contract term — that's termEndDate/Renewals Board's job). Matters
@@ -5874,7 +5876,13 @@ function renderAdminDashboard(){
   const atRiskClients = state.clients.filter(c=>c.id!==INTERNAL_CLIENT_ID && isAtRiskClient(c));
   const termUpdateClients = state.clients.filter(c=>c.id!==INTERNAL_CLIENT_ID && needsTermUpdate(c));
   const internalStatus = internalHoursStatus(period);
-  const reminders = upcomingReminders(14);
+  // Vendor service/inspection reminders are the assigned assistant's own
+  // operational to-do, not something Kaylan needs on her dashboard — those
+  // now show on that assistant's own dashboard instead (see
+  // renderTeamDashboard). Hers stays to personal/special dates (birthdays,
+  // anniversaries) only, which is the one category she actually wants to
+  // know about herself.
+  const reminders = upcomingReminders(14).filter(r=>r.type==="Special date");
   const renewingThisWeek = clientsRenewingInWindow(currentCalendarWeek());
   const renewingNextWeek = clientsRenewingInWindow(nextCalendarWeek());
   const opsLead = state.settings.assistants.find(a=>a.isOpsLead && a.active!==false);
@@ -5898,7 +5906,7 @@ function renderAdminDashboard(){
     clientAlerts.length ? { level: clientAlerts.some(a=>a.level==='danger')?'danger':'warn', text:`${clientAlerts.length} client${clientAlerts.length===1?'':'s'} near/over package hours (of ${activeRealClients.length} active)`, tab:"clients" } : null,
     periodEndingSoonClients.length ? { level:"warn", text:`${periodEndingSoonClients.length} client${periodEndingSoonClients.length===1?'':'s'} billing period ending within 7 days`, tab:"clients" } : null,
     (internalStatus.level==='warn'||internalStatus.level==='danger') ? { level: internalStatus.level, text:`Internal/admin hours at ${internalStatus.used.toFixed(1)}${internalStatus.budget?' of '+internalStatus.budget+' hr budget':''}`, tab:"payroll" } : null,
-    reminders.some(r=>r.days<=7) ? { level:"warn", text:`${reminders.filter(r=>r.days<=7).length} reminder${reminders.filter(r=>r.days<=7).length===1?'':'s'} due within 7 days`, tab:"clients" } : null,
+    reminders.some(r=>r.days<=7) ? { level:"warn", text:`${reminders.filter(r=>r.days<=7).length} birthday/special date${reminders.filter(r=>r.days<=7).length===1?'':'s'} within 7 days`, tab:"clients" } : null,
     atRiskClients.length ? { level:"warn", text:`${atRiskClients.length} at-risk client${atRiskClients.length===1?'':'s'}`, tab:"clients" } : null,
     termUpdateClients.length ? { level:"danger", text:`${termUpdateClients.length} client term${termUpdateClients.length===1?'':'s'} needing update`, tab:"renewalsBoard" } : null,
     renewingThisWeek.length ? { level:"warn", text:`${renewingThisWeek.length} client${renewingThisWeek.length===1?'':'s'} renewing this week`, tab:"renewalsBoard" } : null,
@@ -5936,7 +5944,7 @@ function renderAdminDashboard(){
         <div class="stat-sub">${internalStatus.budget ? "of "+internalStatus.budget+" hr budget" : "set a budget on the Payroll tab"}</div>
       </div>
       <div class="stat-tile ${reminders.some(r=>r.days<=7)?'status-warn':''}">
-        <div class="stat-label">Reminders due soon</div>
+        <div class="stat-label">Birthdays/special dates soon</div>
         <div class="stat-value">${reminders.filter(r=>r.days<=7).length}</div>
         <div class="stat-sub">${reminders.length} within 14 days</div>
       </div>
@@ -5992,24 +6000,35 @@ function renderAdminDashboard(){
 
     ${(renewingThisWeek.length || renewingNextWeek.length) ? `
     <div class="card">
-      <div class="flex-between"><h3>Renewing soon</h3><button class="secondary" onclick="setTab('renewalsBoard')">See full renewal pipeline</button></div>
-      ${renewingThisWeek.length ? `<div class="small" style="font-weight:600;margin-bottom:4px;">This week</div>
-      ${renewingThisWeek.map(({client,end})=>`
-        <div class="list-item" style="cursor:pointer;" onclick="viewClientMembership('${client.id}')">
-          <div>${client.name} <span class="small">(${TERM_LABELS[client.termType||'pilot']})</span></div>
-          <span class="alert warn" style="margin:0;">${end.toLocaleDateString()}</span>
-        </div>`).join("")}` : ""}
-      ${renewingNextWeek.length ? `<div class="small" style="font-weight:600;margin:${renewingThisWeek.length?'12px':'0'} 0 4px;">Next week</div>
-      ${renewingNextWeek.map(({client,end})=>`
-        <div class="list-item" style="cursor:pointer;" onclick="viewClientMembership('${client.id}')">
-          <div>${client.name} <span class="small">(${TERM_LABELS[client.termType||'pilot']})</span></div>
-          <span class="small">${end.toLocaleDateString()}</span>
-        </div>`).join("")}` : ""}
+      <div class="flex-between" style="cursor:pointer;" onclick="toggleDashboardDigestDetail('renewingSoon')">
+        <h3 style="margin:0;">Renewing soon (${renewingThisWeek.length+renewingNextWeek.length})</h3>
+        <span class="small">${dashboardDigestDetailOpen('renewingSoon') ? "Hide ▲" : "Show ▼"}</span>
+      </div>
+      ${dashboardDigestDetailOpen('renewingSoon') ? `
+      <div style="margin-top:10px;">
+        <button class="secondary" onclick="event.stopPropagation();setTab('renewalsBoard')">See full renewal pipeline</button>
+        ${renewingThisWeek.length ? `<div class="small" style="font-weight:600;margin:10px 0 4px;">This week</div>
+        ${renewingThisWeek.map(({client,end})=>`
+          <div class="list-item" style="cursor:pointer;" onclick="viewClientMembership('${client.id}')">
+            <div>${client.name} <span class="small">(${TERM_LABELS[client.termType||'pilot']})</span></div>
+            <span class="alert warn" style="margin:0;">${end.toLocaleDateString()}</span>
+          </div>`).join("")}` : ""}
+        ${renewingNextWeek.length ? `<div class="small" style="font-weight:600;margin:${renewingThisWeek.length?'12px':'0'} 0 4px;">Next week</div>
+        ${renewingNextWeek.map(({client,end})=>`
+          <div class="list-item" style="cursor:pointer;" onclick="viewClientMembership('${client.id}')">
+            <div>${client.name} <span class="small">(${TERM_LABELS[client.termType||'pilot']})</span></div>
+            <span class="small">${end.toLocaleDateString()}</span>
+          </div>`).join("")}` : ""}
+      </div>` : ""}
     </div>` : ""}
 
     <div class="card">
-      <h3>Assistants — this payroll period</h3>
-      <div class="table-scroll"><table class="data-table">
+      <div class="flex-between" style="cursor:pointer;" onclick="toggleDashboardDigestDetail('assistantsPeriod')">
+        <h3 style="margin:0;">Assistants — this payroll period</h3>
+        <span class="small">${dashboardDigestDetailOpen('assistantsPeriod') ? "Hide ▲" : "Show ▼"}</span>
+      </div>
+      ${dashboardDigestDetailOpen('assistantsPeriod') ? `
+      <div class="table-scroll" style="margin-top:10px;"><table class="data-table">
         <thead><tr><th>Assistant</th><th>Hours</th><th>Status</th></tr></thead>
         <tbody>
           ${assistantRows.map(r=>`
@@ -6021,19 +6040,18 @@ function renderAdminDashboard(){
                 : `<span class="small">off the clock</span>`}</td>
             </tr>`).join("")}
         </tbody>
-      </table></div>
+      </table></div>` : ""}
     </div>
 
     <div class="card">
-      <h3>Upcoming &amp; overdue reminders</h3>
-      ${reminders.length===0 ? `<div class="small">Nothing due in the next 14 days.</div>` : `
+      <h3>Birthdays &amp; special dates</h3>
+      ${reminders.length===0 ? `<div class="small">Nothing in the next 14 days.</div>` : `
       <div class="table-scroll"><table class="data-table">
-        <thead><tr><th>Client</th><th>Type</th><th>What</th><th>Date</th><th>Status</th></tr></thead>
+        <thead><tr><th>Client</th><th>What</th><th>Date</th><th>Status</th></tr></thead>
         <tbody>
           ${reminders.map(r=>`
             <tr style="cursor:pointer;" onclick="viewClientMembership('${r.client.id}')">
               <td>${r.client.name}</td>
-              <td>${r.type}</td>
               <td>${r.label}</td>
               <td>${r.date.toLocaleDateString()}</td>
               <td>${r.days<0 ? `<span style="color:var(--danger);">overdue ${Math.abs(r.days)}d</span>` : r.days===0 ? `<span style="color:var(--warn);">today</span>` : `in ${r.days}d`}</td>
@@ -8607,7 +8625,15 @@ function renderTeamDashboard(){
   fetchTeamMemosIfStale();
   const myClientIds = new Set(state.clients.filter(c=>(c.assistantIds||[]).includes(state.currentAssistant?.id)).map(c=>c.id));
   const myActiveClients = state.clients.filter(c=>myClientIds.has(c.id));
-  const alerts = [...myActiveClients.map(tierAlert), ...myActiveClients.map(periodEndingSoonAlert)].filter(Boolean);
+  // Vendor service/inspection reminders (pest control, HVAC filter, etc.) —
+  // this is the assigned assistant's own operational to-do, not something
+  // that belongs on Kaylan's dashboard (moved off hers; see
+  // renderAdminDashboard's reminders filter).
+  const myOperationalReminders = upcomingReminders(14)
+    .filter(r=>r.type!=="Special date" && myClientIds.has(r.client.id))
+    .map(r=>({ level: r.days<0 ? "danger" : "warn",
+      text: `${r.client.name}: ${r.label} — ${r.days<0 ? 'overdue '+Math.abs(r.days)+'d' : r.days===0 ? 'due today' : 'due in '+r.days+'d'} (${r.date.toLocaleDateString()})` }));
+  const alerts = [...myActiveClients.map(tierAlert), ...myActiveClients.map(periodEndingSoonAlert), ...myOperationalReminders].filter(Boolean);
   const myEntry = state.currentAssistant && activeEntryFor(state.currentAssistant.id);
   const myOpenTasks = state.tasks.filter(t=>t.status!=="Done" && taskBelongsToActiveClient(t) && (t.assignees||[]).includes(state.currentAssistant?.id));
   const myPending = state.tasks.filter(t=>t.status==="Pending approval" && (t.assignees||[]).includes(state.currentAssistant?.id));
@@ -8662,7 +8688,7 @@ function renderTeamDashboard(){
       </div>` : ""}
     <div class="card">
       <h3>Client alerts</h3>
-      <div class="small" style="margin-bottom:8px;">Package hours running close to the limit, and billing periods ending within 7 days.</div>
+      <div class="small" style="margin-bottom:8px;">Package hours running close to the limit, billing periods ending within 7 days, and vendor service/inspection reminders for your clients.</div>
       ${alerts.length===0 ? `<div class="small">Nothing to flag right now.</div>` :
         alerts.map(a=>`<div class="alert ${a.level}">${a.text}</div>`).join("")}
     </div>
