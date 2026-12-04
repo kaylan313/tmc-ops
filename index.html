@@ -3829,6 +3829,7 @@ function renderTouchpointRow(client, t){
     </div>
     ${(t.contactLog||[]).length ? `<div class="small" style="color:#8a7a72;display:flex;flex-direction:column;gap:2px;">${t.contactLog.map(e=>`<div>${formatContactLogLine(e)}${canLogOutreach() ? ` · <a href="#" onclick="event.stopPropagation();editTouchpointContactNote('${client.id}','${t.id}','${e.id}');return false;">Edit</a> · <a href="#" style="color:var(--danger);" onclick="event.stopPropagation();deleteTouchpointContactEntry('${client.id}','${t.id}','${e.id}');return false;">Delete</a>` : ""}</div>`).join("")}</div>` : ""}
     ${t.renewalDecision ? `<div class="small" style="font-weight:600;">Renewal: ${t.renewalDecision==='renewing'?'Renewing → '+TOUCHPOINT_STAGE_LABELS[t.renewalContractType]:t.renewalDecision==='notRenewing'?'Not renewing — '+escHtml(t.renewalNotRenewingReason||''):'Undecided — follow up '+parseYMD(t.renewalFollowUpDate).toLocaleDateString()}</div>` : ""}
+    ${t.renewal ? `<a href="#" class="small" onclick="event.stopPropagation();setTab('renewalsBoard');return false;">See full renewal pipeline →</a>` : ""}
     ${canAct ? `
     <div style="display:flex;gap:6px;flex-wrap:wrap;">
       ${Object.entries(CONTACT_METHOD_LABELS).map(([k,l])=>`<button class="secondary" style="padding:3px 8px;font-size:12px;" onclick="logTouchpointContact('${client.id}','${t.id}','${k}')">${l}</button>`).join("")}
@@ -4118,6 +4119,7 @@ function renderClientTouchpointSchedule(client){
             <div><strong>${escHtml(TOUCHPOINT_TYPE_LABELS[t.type]||t.type)}: ${escHtml(t.label)}</strong><span class="small"> · ${t.status==='skipped'?'skipped':'completed'} ${t.completedAt?new Date(t.completedAt).toLocaleDateString():''}${t.status!=='skipped'?' (due '+parseYMD(t.dueDate).toLocaleDateString()+')':''}</span>${t.completedNote?`<div class="small">${escHtml(t.completedNote)}</div>`:''}</div>
             ${(t.contactLog||[]).length ? `<div class="small" style="color:#8a7a72;display:flex;flex-direction:column;gap:2px;">${t.contactLog.map(e=>`<div>${formatContactLogLine(e)}${canLogOutreach() ? ` · <a href="#" onclick="event.stopPropagation();editTouchpointContactNote('${client.id}','${t.id}','${e.id}');return false;">Edit</a> · <a href="#" style="color:var(--danger);" onclick="event.stopPropagation();deleteTouchpointContactEntry('${client.id}','${t.id}','${e.id}');return false;">Delete</a>` : ""}</div>`).join("")}</div>` : ""}
             ${t.renewalDecision ? `<div class="small" style="font-weight:600;">Renewal: ${t.renewalDecision==='renewing'?'Renewing → '+TOUCHPOINT_STAGE_LABELS[t.renewalContractType]:t.renewalDecision==='notRenewing'?'Not renewing — '+escHtml(t.renewalNotRenewingReason||''):'Undecided — follow up '+parseYMD(t.renewalFollowUpDate).toLocaleDateString()}</div>` : ""}
+    ${t.renewal ? `<a href="#" class="small" onclick="event.stopPropagation();setTab('renewalsBoard');return false;">See full renewal pipeline →</a>` : ""}
           </div>`).join("")}
       </div>` : ""}
     </div>
@@ -5415,6 +5417,61 @@ function contractsReadyToDownload(){
 // Dashboard cards already compute — this isn't a separate data source, just
 // a per-person filtered view of it, surfaced higher up so whoever holds the
 // role doesn't have to scroll/hunt for what's theirs among everyone else's.
+// Shown on both the Ops/Docs Lead's own list item (so they see their own
+// backlog aging) AND on the Admin Dashboard's identical copy of the same
+// column (so Kaylan can tell what's been sitting without a separate
+// monitoring view) — same component, same data, no second surface to keep
+// in sync.
+function daysSince(dateStr){
+  if(!dateStr) return null;
+  const d = Math.floor((Date.now() - new Date(dateStr).getTime())/86400000);
+  return d<0 ? 0 : d;
+}
+function agingBadge(days){
+  if(days==null || days<2) return "";
+  const color = days>=7 ? "var(--danger)" : days>=3 ? "var(--warn)" : "#8a7a72";
+  return `<span class="badge" style="background:${color};margin:0;">${days}d</span>`;
+}
+// Builds the data renderOpsLeadColumn() needs — shared by the Admin
+// Dashboard and by the Ops Lead's own Team dashboard, so "what Tori needs to
+// see" is computed in exactly one place regardless of who's looking at it.
+function opsLeadDashboardData(){
+  const pending = state.tasks.filter(t=>t.status==="Pending approval");
+  const atRiskClients = state.clients.filter(c=>c.id!==INTERNAL_CLIENT_ID && isAtRiskClient(c));
+  const notStartedClients = state.clients.filter(c=>c.id!==INTERNAL_CLIENT_ID && isNotStartedClient(c));
+  const renewalCheckInEmails = emailsNeededList().filter(e=>e.type==="pilotCheckIn" || e.type==="renewal");
+  const clientCheckIns = openTouchpoints(false);
+  // A client flagged "Managed independently" (Membership tab — e.g. a
+  // different market, handled entirely by their own assistant with no HQ
+  // oversight needed) is scoped out of this column specifically.
+  const opsExcludedIds = new Set(state.clients.filter(c=>c.excludeFromOpsOversight).map(c=>c.id));
+  return {
+    unackedAssignments: unacknowledgedAssignments(),
+    clientCheckIns: clientCheckIns.filter(({client})=>!opsExcludedIds.has(client.id)),
+    renewalCheckInEmails: renewalCheckInEmails.filter(({client})=>!opsExcludedIds.has(client.id)),
+    pending: pending.filter(t=>!opsExcludedIds.has(t.clientId)),
+    notStartedClients: notStartedClients.filter(c=>!opsExcludedIds.has(c.id)),
+    atRiskClients: atRiskClients.filter(c=>!opsExcludedIds.has(c.id) && !opsAtRiskStillDismissed(c)),
+    awaitingClient: tasksAwaitingClientResponse().filter(({task})=>!opsExcludedIds.has(task.clientId)),
+    paused: pausedTasks().filter(({task})=>!opsExcludedIds.has(task.clientId)),
+    overdue: overdueTasks(),
+    pastDue: tasksPastDueDate()
+  };
+}
+// Same idea as opsLeadDashboardData() above, for renderDocsLeadColumn().
+function docsLeadDashboardData(){
+  return {
+    unackedAssignments: unacknowledgedAssignments(),
+    renewalActivity: renewalTouchpointActivity(),
+    renewalHandoffs: renewalHandoffsOpen(),
+    contractsReady: contractsReadyToDownload(),
+    emailsNeeded: emailsNeededList().filter(e=>e.type==="period"),
+    termUpdateClients: state.clients.filter(c=>c.id!==INTERNAL_CLIENT_ID && needsTermUpdate(c)),
+    vendorTicketsAwaitingMarkup: vendorTicketsAwaitingMarkup(),
+    vendorTicketsAwaitingPayout: vendorTicketsAwaitingPayout(),
+    nextPayoutDate: nextVendorPayoutDate()
+  };
+}
 function renderOpsLeadColumn(assistant, d){
   if(!assistant){
     return `<div class="card"><h3>Attention: Operations Lead</h3><div class="small">No one's set as Operations Lead yet — check the box on the Team tab for whoever owns client health &amp; task oversight (e.g. Tori) to enable this.</div></div>`;
@@ -5426,7 +5483,10 @@ function renderOpsLeadColumn(assistant, d){
     ${myAssignments.map(({task,assistant:a})=>`
       <div class="list-item">
         <div><strong>${task.title||'(untitled task)'}</strong><div class="small">${task.dueDate?'due '+parseYMD(task.dueDate).toLocaleDateString():'no due date'}</div></div>
-        <button class="secondary" onclick="ackTaskAssignment('${task.id}','${a.id}')">Got it</button>
+        <div style="display:flex;align-items:center;gap:8px;">
+          ${agingBadge(daysSince(taskCreatedDate(task)))}
+          <button class="secondary" onclick="ackTaskAssignment('${task.id}','${a.id}')">Got it</button>
+        </div>
       </div>`).join("")}
   `);
   if(d.clientCheckIns.length) sections.push(`
@@ -5501,7 +5561,7 @@ function renderOpsLeadColumn(assistant, d){
   `);
   return `
     <div class="card">
-      <h3 style="margin:0;">Attention: ${assistant.name}</h3>
+      <h3 style="margin:0;">${state.role==="team" && state.currentAssistant && state.currentAssistant.id===assistant.id ? "Your to-do list" : "Attention: "+assistant.name}</h3>
       <div class="small" style="margin-bottom:6px;">Operations — client health, task oversight, check-ins</div>
       ${sections.length ? sections.join("") : `<div class="small">All caught up ✓</div>`}
     </div>
@@ -5518,7 +5578,10 @@ function renderDocsLeadColumn(assistant, d){
     ${myAssignments.map(({task,assistant:a})=>`
       <div class="list-item">
         <div><strong>${task.title||'(untitled task)'}</strong><div class="small">${task.dueDate?'due '+parseYMD(task.dueDate).toLocaleDateString():'no due date'}</div></div>
-        <button class="secondary" onclick="ackTaskAssignment('${task.id}','${a.id}')">Got it</button>
+        <div style="display:flex;align-items:center;gap:8px;">
+          ${agingBadge(daysSince(taskCreatedDate(task)))}
+          <button class="secondary" onclick="ackTaskAssignment('${task.id}','${a.id}')">Got it</button>
+        </div>
       </div>`).join("")}
   `);
   if(d.renewalActivity.length && canManageRenewalContracts()) sections.push(`
@@ -5530,7 +5593,10 @@ function renderDocsLeadColumn(assistant, d){
             <strong>${escHtml(client.name)}</strong> — ${escHtml(t.label)}
             <div class="small" style="color:#8a7a72;">${entries.map(formatContactLogLine).join(" · ")}</div>
           </div>
-          <button class="secondary" style="padding:3px 8px;font-size:12px;white-space:nowrap;" onclick="markRenewalActivitySeen('${client.id}','${t.id}')">Seen</button>
+          <div style="display:flex;align-items:center;gap:6px;">
+            ${agingBadge(daysSince(entries[entries.length-1].at))}
+            <button class="secondary" style="padding:3px 8px;font-size:12px;white-space:nowrap;" onclick="markRenewalActivitySeen('${client.id}','${t.id}')">Seen</button>
+          </div>
         </div>
       </div>`).join("")}
   `);
@@ -5546,7 +5612,10 @@ function renderDocsLeadColumn(assistant, d){
             <strong>${escHtml(client.name)}</strong> — renewing to ${escHtml(TOUCHPOINT_STAGE_LABELS[handoff.contractType]||handoff.contractType)}
             ${handoff.notesForHeidi ? `<div class="small">${escHtml(handoff.notesForHeidi)}</div>` : ""}
           </div>
-          <span class="badge" style="background:${awaitingSig?'var(--danger)':'var(--warn)'};margin:0;white-space:nowrap;">${awaitingSig?'Awaiting Signature':statusLabel}</span>
+          <div style="display:flex;align-items:center;gap:6px;">
+            ${agingBadge(daysSince(handoff.decidedAt))}
+            <span class="badge" style="background:${awaitingSig?'var(--danger)':'var(--warn)'};margin:0;white-space:nowrap;">${awaitingSig?'Awaiting Signature':statusLabel}</span>
+          </div>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
           ${handoff.status==="awaitingContract" ? `<button class="secondary" style="padding:3px 8px;font-size:12px;" onclick="updateRenewalHandoffStep('${client.id}','${handoff.id}','contractSent')">Mark Contract Sent</button>` : ""}
@@ -5609,7 +5678,7 @@ function renderDocsLeadColumn(assistant, d){
   `);
   return `
     <div class="card">
-      <h3 style="margin:0;">Attention: ${assistant.name}</h3>
+      <h3 style="margin:0;">${state.role==="team" && state.currentAssistant && state.currentAssistant.id===assistant.id ? "Your to-do list" : "Attention: "+assistant.name}</h3>
       <div class="small" style="margin-bottom:6px;">Documentation &amp; Billing — contracts, payments, renewal/recap emails</div>
       ${sections.length ? sections.join("") : `<div class="small">All caught up ✓</div>`}
     </div>
@@ -5765,6 +5834,12 @@ function renderNotRenewingCard(){
       }).join("")}
     </div>`;
 }
+function dashboardDigestDetailOpen(key){ return !!(state.dashboardDigestOpen && state.dashboardDigestOpen[key]); }
+function toggleDashboardDigestDetail(key){
+  state.dashboardDigestOpen = state.dashboardDigestOpen || {};
+  state.dashboardDigestOpen[key] = !state.dashboardDigestOpen[key];
+  render();
+}
 function renderAdminDashboard(){
   const period = currentPayrollPeriod();
   const totalPayrollHours = hoursInPeriod(state.timeEntries, period);
@@ -5779,36 +5854,13 @@ function renderAdminDashboard(){
   const activeRealClients = state.clients.filter(c=>c.id!==INTERNAL_CLIENT_ID && (!c.clientStatus || c.clientStatus==="active"));
   const clientAlerts = activeRealClients.map(tierAlert).filter(Boolean);
   const atRiskClients = state.clients.filter(c=>c.id!==INTERNAL_CLIENT_ID && isAtRiskClient(c));
-  const notStartedClients = state.clients.filter(c=>c.id!==INTERNAL_CLIENT_ID && isNotStartedClient(c));
   const termUpdateClients = state.clients.filter(c=>c.id!==INTERNAL_CLIENT_ID && needsTermUpdate(c));
   const internalStatus = internalHoursStatus(period);
   const reminders = upcomingReminders(14);
   const renewingThisWeek = clientsRenewingInWindow(currentCalendarWeek());
   const renewingNextWeek = clientsRenewingInWindow(nextCalendarWeek());
-  const emailsNeeded = emailsNeededList();
-  // "Is this client renewing/continuing?" is Tori's conversation to start
-  // (she talks to the client first) — Heidi only sends the paperwork/billing
-  // emails that follow once that's settled, never the check-in itself.
-  const renewalCheckInEmails = emailsNeeded.filter(e=>e.type==="pilotCheckIn" || e.type==="renewal");
-  const docsEmailsNeeded = emailsNeeded.filter(e=>e.type==="period");
-  const contractsReady = contractsReadyToDownload();
-  const unackedAssignments = unacknowledgedAssignments();
-  const clientCheckIns = openTouchpoints(false);
   const opsLead = state.settings.assistants.find(a=>a.isOpsLead && a.active!==false);
   const docsLead = state.settings.assistants.find(a=>a.isDocsLead && a.active!==false);
-  // A client flagged "Managed independently" (Membership tab — e.g. a
-  // different market, handled entirely by their own assistant with no HQ
-  // oversight needed) is scoped OUT of Tori's column specifically, not out
-  // of the company-wide stat-row counts above — those still reflect every
-  // real client.
-  const opsExcludedIds = new Set(state.clients.filter(c=>c.excludeFromOpsOversight).map(c=>c.id));
-  const atRiskClientsForOps = atRiskClients.filter(c=>!opsExcludedIds.has(c.id) && !opsAtRiskStillDismissed(c));
-  const notStartedClientsForOps = notStartedClients.filter(c=>!opsExcludedIds.has(c.id));
-  const pendingForOps = pending.filter(t=>!opsExcludedIds.has(t.clientId));
-  const clientCheckInsForOps = clientCheckIns.filter(({client})=>!opsExcludedIds.has(client.id));
-  const renewalCheckInEmailsForOps = renewalCheckInEmails.filter(({client})=>!opsExcludedIds.has(client.id));
-  const awaitingClientForOps = tasksAwaitingClientResponse().filter(({task})=>!opsExcludedIds.has(task.clientId));
-  const pausedForOps = pausedTasks().filter(({task})=>!opsExcludedIds.has(task.clientId));
 
   const assistantRows = state.settings.assistants.filter(a=>!a.archived).map(a=>{
     const entries = state.timeEntries.filter(e=>e.assistantId===a.id);
@@ -5817,15 +5869,23 @@ function renderAdminDashboard(){
     .sort((a,b)=>b.hrs-a.hrs);
 
   const openSupportTicketCount = (state.supportTickets||[]).filter(t=>t.status!=="Resolved").length;
+  const periodEndingSoonClients = activeRealClients.filter(c=>periodEndingSoonAlert(c));
 
-  return `
-    <h2>Dashboard</h2>
-
-    ${openSupportTicketCount ? `
-    <div class="alert warn" style="cursor:pointer;margin-bottom:14px;" onclick="setTab('techSupport')">
-      ${openSupportTicketCount} open Tech Support request${openSupportTicketCount===1?'':'s'} from the team — click to view
-    </div>` : ""}
-
+  // Priority digest (replaces the old 9-box stat-row): only what's actually
+  // flagged shows up top, as a short clickable list — everything else lives
+  // behind "View all metrics" instead of competing for attention at a glance.
+  const digestItems = [
+    overdue.length ? { level:"danger", text:`${overdue.length} task${overdue.length===1?'':'s'} open 7+ days (of ${openTasks.length} open total)`, tab:"kanban" } : null,
+    pending.length ? { level:"warn", text:`${pending.length} client request${pending.length===1?'':'s'} pending assistant review`, tab:"kanban" } : null,
+    clientAlerts.length ? { level: clientAlerts.some(a=>a.level==='danger')?'danger':'warn', text:`${clientAlerts.length} client${clientAlerts.length===1?'':'s'} near/over package hours (of ${activeRealClients.length} active)`, tab:"clients" } : null,
+    periodEndingSoonClients.length ? { level:"warn", text:`${periodEndingSoonClients.length} client${periodEndingSoonClients.length===1?'':'s'} billing period ending within 7 days`, tab:"clients" } : null,
+    (internalStatus.level==='warn'||internalStatus.level==='danger') ? { level: internalStatus.level, text:`Internal/admin hours at ${internalStatus.used.toFixed(1)}${internalStatus.budget?' of '+internalStatus.budget+' hr budget':''}`, tab:"payroll" } : null,
+    reminders.some(r=>r.days<=7) ? { level:"warn", text:`${reminders.filter(r=>r.days<=7).length} reminder${reminders.filter(r=>r.days<=7).length===1?'':'s'} due within 7 days`, tab:"clients" } : null,
+    atRiskClients.length ? { level:"warn", text:`${atRiskClients.length} at-risk client${atRiskClients.length===1?'':'s'}`, tab:"clients" } : null,
+    termUpdateClients.length ? { level:"danger", text:`${termUpdateClients.length} client term${termUpdateClients.length===1?'':'s'} needing update`, tab:"renewalsBoard" } : null,
+    renewingThisWeek.length ? { level:"warn", text:`${renewingThisWeek.length} client${renewingThisWeek.length===1?'':'s'} renewing this week`, tab:"renewalsBoard" } : null,
+  ].filter(Boolean);
+  const allMetricsHtml = `
     <div class="stat-row">
       <div class="stat-tile">
         <div class="stat-label">Hours clocked — payroll period</div>
@@ -5845,6 +5905,11 @@ function renderAdminDashboard(){
       <div class="stat-tile ${clientAlerts.some(a=>a.level==='danger')?'status-danger':clientAlerts.length?'status-warn':''}">
         <div class="stat-label">Clients near/over package</div>
         <div class="stat-value">${clientAlerts.length}</div>
+        <div class="stat-sub">of ${activeRealClients.length} active clients</div>
+      </div>
+      <div class="stat-tile ${periodEndingSoonClients.length?'status-warn':''}">
+        <div class="stat-label">Billing periods ending within 7 days</div>
+        <div class="stat-value">${periodEndingSoonClients.length}</div>
         <div class="stat-sub">of ${activeRealClients.length} active clients</div>
       </div>
       <div class="stat-tile ${internalStatus.level==='danger'?'status-danger':internalStatus.level==='warn'?'status-warn':''}" style="cursor:pointer;" onclick="setTab('payroll')">
@@ -5867,16 +5932,35 @@ function renderAdminDashboard(){
         <div class="stat-value">${termUpdateClients.length}</div>
         <div class="stat-sub">contract end date has passed, still active</div>
       </div>
-      <div class="stat-tile ${renewingThisWeek.length?'status-warn':''}" style="cursor:pointer;" onclick="setTab('renewals')">
+      <div class="stat-tile ${renewingThisWeek.length?'status-warn':''}" style="cursor:pointer;" onclick="setTab('renewalsBoard')">
         <div class="stat-label">Renewing this week</div>
         <div class="stat-value">${renewingThisWeek.length}</div>
         <div class="stat-sub">${formatPeriodRange(currentCalendarWeek())}</div>
       </div>
-      <div class="stat-tile" style="cursor:pointer;" onclick="setTab('renewals')">
+      <div class="stat-tile" style="cursor:pointer;" onclick="setTab('renewalsBoard')">
         <div class="stat-label">Renewing next week</div>
         <div class="stat-value">${renewingNextWeek.length}</div>
         <div class="stat-sub">${formatPeriodRange(nextCalendarWeek())}</div>
       </div>
+    </div>
+  `;
+  const metricsOpen = dashboardDigestDetailOpen("admin");
+
+  return `
+    <h2>Dashboard</h2>
+
+    ${openSupportTicketCount ? `
+    <div class="alert warn" style="cursor:pointer;margin-bottom:14px;" onclick="setTab('techSupport')">
+      ${openSupportTicketCount} open Tech Support request${openSupportTicketCount===1?'':'s'} from the team — click to view
+    </div>` : ""}
+
+    <div class="card" style="margin-bottom:16px;">
+      <div class="flex-between">
+        <h3 style="margin:0;">Needs attention</h3>
+        <a href="#" class="small" onclick="toggleDashboardDigestDetail('admin');return false;">${metricsOpen?'Hide full metrics ▲':'View all metrics ▼'}</a>
+      </div>
+      ${digestItems.length ? `<div style="margin-top:8px;">${digestItems.map(i=>`<div class="alert ${i.level}" ${i.tab?`style="cursor:pointer;" onclick="setTab('${i.tab}')"`:''}>${i.text}</div>`).join("")}</div>` : `<div class="small" style="margin-top:8px;">Nothing flagged right now — all caught up ✓</div>`}
+      ${metricsOpen ? allMetricsHtml : ""}
     </div>
 
     ${renderNotRenewingCard()}
@@ -5884,13 +5968,13 @@ function renderAdminDashboard(){
     ${renderBackgroundCheckCard()}
 
     <div class="row">
-      ${renderOpsLeadColumn(opsLead, { unackedAssignments, clientCheckIns:clientCheckInsForOps, renewalCheckInEmails:renewalCheckInEmailsForOps, pending:pendingForOps, notStartedClients:notStartedClientsForOps, atRiskClients:atRiskClientsForOps, awaitingClient:awaitingClientForOps, paused:pausedForOps, overdue, pastDue })}
-      ${renderDocsLeadColumn(docsLead, { unackedAssignments, renewalActivity: renewalTouchpointActivity(), renewalHandoffs: renewalHandoffsOpen(), contractsReady, emailsNeeded:docsEmailsNeeded, termUpdateClients, vendorTicketsAwaitingMarkup: vendorTicketsAwaitingMarkup(), vendorTicketsAwaitingPayout: vendorTicketsAwaitingPayout(), nextPayoutDate: nextVendorPayoutDate() })}
+      ${renderOpsLeadColumn(opsLead, opsLeadDashboardData())}
+      ${renderDocsLeadColumn(docsLead, docsLeadDashboardData())}
     </div>
 
     ${(renewingThisWeek.length || renewingNextWeek.length) ? `
     <div class="card">
-      <div class="flex-between"><h3>Renewing soon</h3><button class="secondary" onclick="setTab('renewals')">See all renewals &amp; membership info</button></div>
+      <div class="flex-between"><h3>Renewing soon</h3><button class="secondary" onclick="setTab('renewalsBoard')">See full renewal pipeline</button></div>
       ${renewingThisWeek.length ? `<div class="small" style="font-weight:600;margin-bottom:4px;">This week</div>
       ${renewingThisWeek.map(({client,end})=>`
         <div class="list-item" style="cursor:pointer;" onclick="viewClientMembership('${client.id}')">
@@ -8375,11 +8459,12 @@ function renderRenewalsTab(){
   `;
 }
 
-// Full cross-client renewal pipeline view for Kaylan (and Heidi/Tori via
-// the shared admin login, same as the Dashboard Ops/Docs Lead columns) —
-// every active client within 45 days of their contract end date, or
-// already mid-renewal, in one sortable/filterable table. Row shape comes
-// from renewalsBoardRows(); this function is display-only.
+// Full cross-client renewal pipeline view for Kaylan, Tori, and Heidi
+// (Tori/Heidi reach this directly from their own Team Member login, same as
+// the Dashboard Ops/Docs Lead columns) — every active client within 45 days
+// of their contract end date, or already mid-renewal, in one sortable/
+// filterable table. Row shape comes from renewalsBoardRows(); this function
+// is display-only.
 function renewalsBoardStatusLabel(row){
   if(row.handoff){
     if(row.handoff.status==="paymentReceived") return "Payment received";
@@ -8538,6 +8623,8 @@ function renderTeamDashboard(){
         ? `Your signed W9 is overdue by ${Math.abs(w9DaysLeft)} day${Math.abs(w9DaysLeft)===1?'':'s'} — upload it from the Onboarding tab.`
         : `Upload your signed W9 — ${w9DaysLeft} day${w9DaysLeft===1?'':'s'} left (Onboarding tab).`}
     </div>` : ""}
+    ${state.currentAssistant && state.currentAssistant.isOpsLead ? renderOpsLeadColumn(state.currentAssistant, opsLeadDashboardData()) : ""}
+    ${state.currentAssistant && state.currentAssistant.isDocsLead ? renderDocsLeadColumn(state.currentAssistant, docsLeadDashboardData()) : ""}
     ${renderClientRequestsCard(myPending, { title: "Requests awaiting your review" })}
     ${myEntry ? `
       <div class="card">
