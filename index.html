@@ -858,7 +858,7 @@ function seedDemoData(){
     email: "test.client@example.com",
     portalCode: "demo123",
     portalUsers: [ { id:"pu_demo_1", name:"Sam (spouse)", email:"sam@example.com", code:"demo456" } ],
-    portalLinks: [ { id:"pl_demo_1", label:"Estate Manager", url:"https://example.com/estate-manager" }, { id:"pl_demo_2", label:"Home inventory", url:"" } ],
+    portalLinks: [ { id:"pl_demo_2", label:"Home inventory", url:"" } ],
     referredBy: heidiId,
     termType: "3month",
     termStartDate: new Date(now - 24*60*3600000).toISOString().slice(0,10),
@@ -4424,8 +4424,16 @@ function removePortalUser(clientId, userId){
   render();
 }
 // Links shown as buttons in a client's portal (client.portalLinks =
-// [{id, label, url}]), e.g. a link to that client's Estate Manager. A link
-// with no web address yet is kept here but hidden from the client.
+// [{id, label, url}]) — e.g. a link to some other external tool a client
+// uses. A link with no web address yet is kept here but hidden from the
+// client. Estate Manager used to be one of these (an "open in new tab"
+// link to the standalone estate-manager app) before it was embedded
+// directly into the client's own portal — isEstateManagerPortalLink lets
+// renderClientPortal filter out any leftover entry so it isn't shown
+// twice (once as the real embedded card, once as a now-dead link-out).
+function isEstateManagerPortalLink(link){
+  return (link.label||"").trim().toLowerCase()==="estate manager";
+}
 function safePortalUrl(url){
   url = (url||"").trim();
   if(!url) return "";
@@ -15269,11 +15277,11 @@ function renderClientPortal(){
       <div class="main">
         <h2>Welcome, ${escHtml(personName)}</h2>
         ${termEnd && isMembershipClient(client) && show("membership") ? `<div class="small" style="margin:-6px 0 12px;">Your current term ends <strong>${termEnd.toLocaleDateString()}</strong>${notice && noticeDays!==null && noticeDays>=0 ? ` · cancellation notice due by ${notice.toLocaleDateString()}` : ''}</div>` : ""}
-        ${show("links") && (client.portalLinks||[]).some(l=>safePortalUrl(l.url)) ? `
+        ${show("links") && (client.portalLinks||[]).some(l=>safePortalUrl(l.url) && !isEstateManagerPortalLink(l)) ? `
         <div class="card">
           <h3>Your links</h3>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            ${(client.portalLinks||[]).filter(l=>safePortalUrl(l.url)).map(l=>`<a href="${escHtml(safePortalUrl(l.url))}" target="_blank" rel="noopener"><button>${escHtml(l.label||'Open')} ↗</button></a>`).join("")}
+            ${(client.portalLinks||[]).filter(l=>safePortalUrl(l.url) && !isEstateManagerPortalLink(l)).map(l=>`<a href="${escHtml(safePortalUrl(l.url))}" target="_blank" rel="noopener"><button>${escHtml(l.label||'Open')} ↗</button></a>`).join("")}
           </div>
         </div>
         ` : ""}
