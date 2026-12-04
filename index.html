@@ -528,6 +528,7 @@ let state = {
   homesByClient: {},
   selectedHomeId: null,
   homeSubTab: "overview",
+  homeChecklistSubTab: "daily",
   modal: null,
   timeFilter: { preset: "last30", customStart: null, customEnd: null, assistantId: "all", taskId: null, sort: "clockInDesc" },
   payrollFilter: { preset: "period", assistantId: "all", adminOnly: false },
@@ -4484,7 +4485,27 @@ function addHome(clientId){
   const address = (document.getElementById("home_address_"+clientId).value||"").trim();
   if(!label){ alert("Give the home a name, e.g. \"Main house\" or an address."); return; }
   const homeId = newId("home");
-  upsertHome(clientId, homeId, { label, address, archived:false, createdAt: new Date().toISOString() });
+  const homeData = { label, address, archived:false, createdAt: new Date().toISOString() };
+  // A client's first home inherits their existing (pre-Estate-Manager) Home
+  // Inspection Calendar entries, since those were always "the one home" this
+  // client had before homes were a first-class concept. 2nd+ homes start
+  // empty — that old data was never about more than one property.
+  const isFirstHome = (state.homesByClient[clientId]||[]).length===0;
+  if(isFirstHome){
+    const client = state.clients.find(c=>c.id===clientId);
+    const inspections = (client && client.inspections) || [];
+    if(inspections.length){
+      const checklist = defaultChecklist();
+      inspections.forEach(ins=>{
+        const monthIdx = (ins.nextDue && /^\d{4}-\d{2}-\d{2}$/.test(ins.nextDue)) ? parseInt(ins.nextDue.slice(5,7),10)-1 : -1;
+        const line = (ins.name||"Inspection") + (ins.nextDue ? ` (next due: ${ins.nextDue})` : "");
+        const target = (monthIdx>=0 && monthIdx<12) ? monthIdx : 0; // undated entries still show up, just under January
+        checklist.calendar[target].items = checklist.calendar[target].items ? checklist.calendar[target].items + "\n" + line : line;
+      });
+      homeData.checklist = checklist;
+    }
+  }
+  upsertHome(clientId, homeId, homeData);
 }
 function updateHomeField(clientId, homeId, field, value){
   value = (value||"").trim();
@@ -4499,9 +4520,9 @@ function archiveHome(clientId, homeId, archived){
 }
 function openHome(clientId, homeId){ state.selectedHomeId = homeId; state.homeSubTab = "overview"; render(); }
 function closeHome(){ state.selectedHomeId = null; render(); }
-// More tabs land here as sections are ported from estate-manager (checklist,
-// projects, vendors, financials, documents, preferences, supplies).
-const HOME_SUBTABS = [["overview","Overview"]];
+// More tabs land here as sections are ported from estate-manager (projects,
+// vendors, financials, documents, preferences, supplies).
+const HOME_SUBTABS = [["overview","Overview"],["checklist","Checklist"]];
 function renderClientHomes(client){
   ensureHomesSubscribed(client.id);
   if(state.selectedHomeId){
@@ -4554,13 +4575,290 @@ function renderHomeDetail(client, home){
       ${HOME_SUBTABS.map(([key,label])=>`<button class="${state.homeSubTab===key?'active':''}" onclick="state.homeSubTab='${key}';render();">${label}</button>`).join("")}
     </div>
     ${state.homeSubTab==="overview" ? renderEstateOverview(client.id, home.id, home) : ""}
+    ${state.homeSubTab==="checklist" ? renderEstateChecklist(client.id, home.id, home) : ""}
   `;
 }
 function renderEstateOverview(clientId, homeId, home){
   return `
     <div class="card">
       <h3>${escHtml(home.label||'Overview')}</h3>
-      <div class="small">Estate Manager content coming soon — checklist, projects, vendors, financials, documents, preferences and supplies will live here, one home at a time.</div>
+      <div class="small">Estate Manager content coming soon — projects, vendors, financials, documents, preferences and supplies will live here, one home at a time.</div>
+    </div>
+  `;
+}
+
+// ---- Estate Manager: Checklist (daily / weekly / monthly / calendar) ----
+// Ported from estate-manager/index.html (renderDaily/renderWeekly/
+// renderMonthly/renderCalendar), re-scoped from one shared Firestore document
+// to one home's own `checklist` field. Admin/team can edit; client role is
+// view-only, matching the rest of Estate Manager's access split.
+function estateCanEdit(){ return state.role==="admin" || state.role==="team"; }
+function currentHome(clientId, homeId){
+  return (state.homesByClient[clientId]||[]).find(h=>h.id===homeId);
+}
+const DEFAULT_HEALTH_SYSTEMS = ["Security","Cleanliness","Maintenance","Landscaping","Mechanical","Inventory"];
+const CALENDAR_MONTHS = ["January","February","March","April","May","June","July","August","September","October","November","December"];
+function defaultChecklist(){
+  const healthScores = {};
+  DEFAULT_HEALTH_SYSTEMS.forEach(s=>healthScores[s]=100);
+  return {
+    daily: [],
+    visitNotes: "",
+    dailyUpdates: [],
+    weekly: { sentDate:"", inspections:0, vendorVisits:0, newIssues:0, coverage:{Mon:false,Tue:false,Wed:false,Thu:false,Fri:false,Sat:false,Sun:false}, repairs:[] },
+    monthly: { label:"", healthScores, healthNote:"", expenses:[], maintenance:{completed:0,pending:0,recommended:0}, inventoryAlert:"", recommendation:"" },
+    calendar: CALENDAR_MONTHS.map(month=>({ month, items:"" }))
+  };
+}
+// Merges whatever's actually saved with sane defaults, so a brand-new home
+// (or one seeded with only a partial migration) never crashes on a missing key.
+function homeChecklist(home){
+  const d = defaultChecklist();
+  const c = home.checklist || {};
+  return {
+    daily: c.daily || d.daily,
+    visitNotes: c.visitNotes || d.visitNotes,
+    dailyUpdates: c.dailyUpdates || d.dailyUpdates,
+    weekly: { ...d.weekly, ...(c.weekly||{}), coverage: { ...d.weekly.coverage, ...((c.weekly||{}).coverage||{}) } },
+    monthly: {
+      ...d.monthly, ...(c.monthly||{}),
+      healthScores: { ...d.monthly.healthScores, ...((c.monthly||{}).healthScores||{}) },
+      maintenance: { ...d.monthly.maintenance, ...((c.monthly||{}).maintenance||{}) }
+    },
+    calendar: (c.calendar && c.calendar.length===12) ? c.calendar : d.calendar
+  };
+}
+function saveChecklist(clientId, homeId, updater){
+  const home = currentHome(clientId, homeId);
+  if(!home) return;
+  const checklist = homeChecklist(home);
+  updater(checklist);
+  upsertHome(clientId, homeId, { checklist });
+}
+function toggleHomeChecklistItem(clientId, homeId, id){
+  saveChecklist(clientId, homeId, checklist=>{
+    const item = checklist.daily.find(x=>x.id===id);
+    if(!item) return;
+    item.checked = !item.checked;
+    item.time = item.checked ? new Date().toLocaleTimeString([], {hour:"numeric", minute:"2-digit"}) : "";
+  });
+}
+function addHomeChecklistItem(clientId, homeId){
+  const input = document.getElementById("new_checklist_item_"+clientId+"_"+homeId);
+  const label = ((input && input.value) || "").trim();
+  if(!label) return;
+  saveChecklist(clientId, homeId, checklist=>{ checklist.daily.push({ id:newId("chk"), label, checked:false, time:"" }); });
+}
+function removeHomeChecklistItem(clientId, homeId, id){
+  saveChecklist(clientId, homeId, checklist=>{ checklist.daily = checklist.daily.filter(x=>x.id!==id); });
+}
+function updateHomeVisitNotes(clientId, homeId, value){
+  saveChecklist(clientId, homeId, checklist=>{ checklist.visitNotes = value; });
+}
+function addHomeDailyUpdate(clientId, homeId){
+  const input = document.getElementById("new_update_note_"+clientId+"_"+homeId);
+  const note = ((input && input.value) || "").trim();
+  if(!note) return;
+  saveChecklist(clientId, homeId, checklist=>{ checklist.dailyUpdates.push({ id:newId("upd"), note, createdAt: new Date().toISOString() }); });
+  if(input) input.value = "";
+}
+function removeHomeDailyUpdate(clientId, homeId, id){
+  saveChecklist(clientId, homeId, checklist=>{ checklist.dailyUpdates = checklist.dailyUpdates.filter(x=>x.id!==id); });
+}
+function updateHomeWeeklyField(clientId, homeId, key, value, isNum){
+  saveChecklist(clientId, homeId, checklist=>{ checklist.weekly[key] = isNum ? (parseFloat(value)||0) : value; });
+}
+function toggleHomeWeeklyCoverage(clientId, homeId, day){
+  saveChecklist(clientId, homeId, checklist=>{ checklist.weekly.coverage[day] = !checklist.weekly.coverage[day]; });
+}
+function addHomeRepair(clientId, homeId){
+  saveChecklist(clientId, homeId, checklist=>{ checklist.weekly.repairs.push({ id:newId("rep"), desc:"New repair", amount:"$0" }); });
+}
+function updateHomeRepair(clientId, homeId, id, key, value){
+  saveChecklist(clientId, homeId, checklist=>{
+    const r = checklist.weekly.repairs.find(x=>x.id===id);
+    if(r) r[key] = value;
+  });
+}
+function removeHomeRepair(clientId, homeId, id){
+  saveChecklist(clientId, homeId, checklist=>{ checklist.weekly.repairs = checklist.weekly.repairs.filter(x=>x.id!==id); });
+}
+function updateHomeHealthScore(clientId, homeId, system, value){
+  saveChecklist(clientId, homeId, checklist=>{ checklist.monthly.healthScores[system] = Math.max(0, Math.min(100, parseFloat(value)||0)); });
+}
+function updateHomeMonthlyField(clientId, homeId, path, value, isNum){
+  saveChecklist(clientId, homeId, checklist=>{
+    const parts = path.split(".");
+    let obj = checklist.monthly;
+    for(let i=0;i<parts.length-1;i++) obj = obj[parts[i]];
+    obj[parts[parts.length-1]] = isNum ? (parseFloat(value)||0) : value;
+  });
+}
+function addHomeExpense(clientId, homeId){
+  saveChecklist(clientId, homeId, checklist=>{ checklist.monthly.expenses.push({ id:newId("exp"), category:"New category", amount:0 }); });
+}
+function updateHomeExpense(clientId, homeId, id, key, value, isNum){
+  saveChecklist(clientId, homeId, checklist=>{
+    const e = checklist.monthly.expenses.find(x=>x.id===id);
+    if(e) e[key] = isNum ? (parseFloat(value)||0) : value;
+  });
+}
+function removeHomeExpense(clientId, homeId, id){
+  saveChecklist(clientId, homeId, checklist=>{ checklist.monthly.expenses = checklist.monthly.expenses.filter(x=>x.id!==id); });
+}
+function updateHomeCalendarMonth(clientId, homeId, index, value){
+  saveChecklist(clientId, homeId, checklist=>{ checklist.calendar[index].items = value; });
+}
+
+const CHECKLIST_SUBTABS = [["daily","Daily"],["weekly","Weekly"],["monthly","Monthly"],["calendar","Calendar"]];
+function renderEstateChecklist(clientId, homeId, home){
+  const checklist = homeChecklist(home);
+  if(!CHECKLIST_SUBTABS.find(([key])=>key===state.homeChecklistSubTab)) state.homeChecklistSubTab = "daily";
+  return `
+    <div class="tabs" style="margin-bottom:10px;">
+      ${CHECKLIST_SUBTABS.map(([key,label])=>`<button class="${state.homeChecklistSubTab===key?'active':''}" onclick="state.homeChecklistSubTab='${key}';render();">${label}</button>`).join("")}
+    </div>
+    ${state.homeChecklistSubTab==="daily" ? renderEstateDaily(clientId, homeId, checklist) : ""}
+    ${state.homeChecklistSubTab==="weekly" ? renderEstateWeekly(clientId, homeId, checklist) : ""}
+    ${state.homeChecklistSubTab==="monthly" ? renderEstateMonthly(clientId, homeId, checklist) : ""}
+    ${state.homeChecklistSubTab==="calendar" ? renderEstateCalendar(clientId, homeId, checklist) : ""}
+  `;
+}
+function renderEstateDaily(clientId, homeId, checklist){
+  const canEdit = estateCanEdit();
+  return `
+    <div class="card">
+      <h3>Daily Checklist</h3>
+      ${checklist.daily.map(item=>`
+        <div class="list-item">
+          <div>
+            <input type="checkbox" ${item.checked?"checked":""} ${canEdit?`onchange="toggleHomeChecklistItem('${clientId}','${homeId}','${item.id}')"`:"disabled"}>
+            <label style="margin-left:6px;">${escHtml(item.label)}</label>
+          </div>
+          <div class="small" style="display:flex;align-items:center;gap:8px;">
+            <span>${escHtml(item.time||"—")}</span>
+            ${canEdit?`<a href="#" onclick="removeHomeChecklistItem('${clientId}','${homeId}','${item.id}');return false;">Remove</a>`:""}
+          </div>
+        </div>`).join("") || `<div class="small">No checklist items yet.</div>`}
+      ${canEdit?`
+      <div class="row" style="margin-top:10px;">
+        <input id="new_checklist_item_${clientId}_${homeId}" placeholder="e.g. Full exterior walk-through" style="flex:1;">
+        <button class="secondary" onclick="addHomeChecklistItem('${clientId}','${homeId}')">Add</button>
+      </div>`:""}
+    </div>
+    <div class="card" style="margin-top:10px;">
+      <h3>Visit Notes</h3>
+      ${canEdit
+        ? `<textarea style="width:100%;" onchange="updateHomeVisitNotes('${clientId}','${homeId}',this.value)">${escHtml(checklist.visitNotes)}</textarea>`
+        : `<div class="small">${escHtml(checklist.visitNotes||"No notes yet.")}</div>`}
+    </div>
+    <div class="card" style="margin-top:10px;">
+      <h3>Check-in Updates</h3>
+      ${canEdit?`
+      <div class="row" style="margin-bottom:10px;">
+        <input id="new_update_note_${clientId}_${homeId}" placeholder="e.g. Light bulb replaced in foyer" style="flex:1;">
+        <button class="secondary" onclick="addHomeDailyUpdate('${clientId}','${homeId}')">Add update</button>
+      </div>
+      <div class="small" style="margin-bottom:8px;">Photo attachments on updates are coming in a follow-up (Documents &amp; Photos).</div>
+      `:""}
+      ${(checklist.dailyUpdates||[]).slice().sort((a,b)=>(b.createdAt||"").localeCompare(a.createdAt||"")).map(u=>`
+        <div class="list-item">
+          <div>
+            <div class="small" style="opacity:.7;">${escHtml((u.createdAt||"").replace("T"," ").slice(0,16))}</div>
+            <div>${escHtml(u.note||"")}</div>
+          </div>
+          ${canEdit?`<a href="#" onclick="removeHomeDailyUpdate('${clientId}','${homeId}','${u.id}');return false;">Remove</a>`:""}
+        </div>`).join("") || `<div class="small">No updates logged yet.</div>`}
+    </div>
+  `;
+}
+function renderEstateWeekly(clientId, homeId, checklist){
+  const canEdit = estateCanEdit();
+  const w = checklist.weekly;
+  const days = ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
+  return `
+    <div class="card">
+      <h3>Weekly Report</h3>
+      <div class="row">
+        <div><label class="small">Sent date</label>${canEdit?`<input value="${escHtml(w.sentDate)}" onchange="updateHomeWeeklyField('${clientId}','${homeId}','sentDate',this.value)">`:`<div>${escHtml(w.sentDate||"—")}</div>`}</div>
+        <div><label class="small">Inspections completed</label>${canEdit?`<input type="number" value="${w.inspections}" onchange="updateHomeWeeklyField('${clientId}','${homeId}','inspections',this.value,true)">`:`<div>${w.inspections}</div>`}</div>
+        <div><label class="small">Vendor visits</label>${canEdit?`<input type="number" value="${w.vendorVisits}" onchange="updateHomeWeeklyField('${clientId}','${homeId}','vendorVisits',this.value,true)">`:`<div>${w.vendorVisits}</div>`}</div>
+        <div><label class="small">New issues</label>${canEdit?`<input type="number" value="${w.newIssues}" onchange="updateHomeWeeklyField('${clientId}','${homeId}','newIssues',this.value,true)">`:`<div>${w.newIssues}</div>`}</div>
+      </div>
+    </div>
+    <div class="card" style="margin-top:10px;">
+      <h3>Daily Coverage</h3>
+      <div class="row">
+        ${days.map(d=>`<label class="small"><input type="checkbox" ${w.coverage[d]?"checked":""} ${canEdit?`onchange="toggleHomeWeeklyCoverage('${clientId}','${homeId}','${d}')"`:"disabled"}> ${d}</label>`).join("")}
+      </div>
+    </div>
+    <div class="card" style="margin-top:10px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;"><h3>Repairs Completed</h3>${canEdit?`<button class="secondary" onclick="addHomeRepair('${clientId}','${homeId}')">+ Add</button>`:""}</div>
+      ${w.repairs.map(r=>`
+        <div class="list-item">
+          ${canEdit?`<input value="${escHtml(r.desc)}" style="flex:1;" onchange="updateHomeRepair('${clientId}','${homeId}','${r.id}','desc',this.value)">`:`<div>${escHtml(r.desc)}</div>`}
+          ${canEdit?`<input value="${escHtml(r.amount)}" style="max-width:100px;" onchange="updateHomeRepair('${clientId}','${homeId}','${r.id}','amount',this.value)">`:`<div>${escHtml(r.amount)}</div>`}
+          ${canEdit?`<a href="#" onclick="removeHomeRepair('${clientId}','${homeId}','${r.id}');return false;">Remove</a>`:""}
+        </div>`).join("") || `<div class="small">No repairs logged.</div>`}
+    </div>
+  `;
+}
+function renderEstateMonthly(clientId, homeId, checklist){
+  const canEdit = estateCanEdit();
+  const m = checklist.monthly;
+  const total = m.expenses.reduce((s,e)=>s+(e.amount||0),0);
+  return `
+    <div class="card">
+      <h3>Monthly Estate Report</h3>
+      <label class="small">Label</label>
+      ${canEdit?`<input value="${escHtml(m.label)}" onchange="updateHomeMonthlyField('${clientId}','${homeId}','label',this.value)">`:`<div>${escHtml(m.label||"—")}</div>`}
+    </div>
+    <div class="card" style="margin-top:10px;">
+      <h3>Home Health Score — By System</h3>
+      ${Object.keys(m.healthScores).map(sys=>{
+        const v = m.healthScores[sys];
+        return `<div class="list-item"><div>${escHtml(sys)}</div>${canEdit?`<input type="number" value="${v}" style="max-width:80px;" onchange="updateHomeHealthScore('${clientId}','${homeId}','${sys}',this.value)">`:`<div>${v}%</div>`}</div>`;
+      }).join("")}
+      <label class="small" style="margin-top:8px;display:block;">Note</label>
+      ${canEdit?`<textarea style="width:100%;" onchange="updateHomeMonthlyField('${clientId}','${homeId}','healthNote',this.value)">${escHtml(m.healthNote)}</textarea>`:`<div class="small">${escHtml(m.healthNote||"")}</div>`}
+    </div>
+    <div class="card" style="margin-top:10px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;"><h3>Expense Summary</h3>${canEdit?`<button class="secondary" onclick="addHomeExpense('${clientId}','${homeId}')">+ Add</button>`:""}</div>
+      ${m.expenses.map(e=>`
+        <div class="list-item">
+          ${canEdit?`<input value="${escHtml(e.category)}" onchange="updateHomeExpense('${clientId}','${homeId}','${e.id}','category',this.value)">`:`<div>${escHtml(e.category)}</div>`}
+          ${canEdit?`<input type="number" value="${e.amount}" style="max-width:100px;" onchange="updateHomeExpense('${clientId}','${homeId}','${e.id}','amount',this.value,true)">`:`<div>$${(e.amount||0).toLocaleString()}</div>`}
+          ${canEdit?`<a href="#" onclick="removeHomeExpense('${clientId}','${homeId}','${e.id}');return false;">Remove</a>`:""}
+        </div>`).join("")}
+      <div class="list-item" style="font-weight:600;">
+        <div>Total</div><div>$${total.toLocaleString()}</div>
+      </div>
+    </div>
+    <div class="row" style="margin-top:10px;">
+      <div class="card" style="flex:1;min-width:200px;"><h3>Maintenance</h3>
+        <div class="small">Completed</div>${canEdit?`<input type="number" value="${m.maintenance.completed}" onchange="updateHomeMonthlyField('${clientId}','${homeId}','maintenance.completed',this.value,true)">`:`<div>${m.maintenance.completed}</div>`}
+        <div class="small" style="margin-top:6px;">Pending</div>${canEdit?`<input type="number" value="${m.maintenance.pending}" onchange="updateHomeMonthlyField('${clientId}','${homeId}','maintenance.pending',this.value,true)">`:`<div>${m.maintenance.pending}</div>`}
+        <div class="small" style="margin-top:6px;">Recommended</div>${canEdit?`<input type="number" value="${m.maintenance.recommended}" onchange="updateHomeMonthlyField('${clientId}','${homeId}','maintenance.recommended',this.value,true)">`:`<div>${m.maintenance.recommended}</div>`}
+      </div>
+      <div class="card" style="flex:1;min-width:200px;"><h3>Inventory Alerts</h3>${canEdit?`<textarea style="width:100%;" onchange="updateHomeMonthlyField('${clientId}','${homeId}','inventoryAlert',this.value)">${escHtml(m.inventoryAlert)}</textarea>`:`<div class="small">${escHtml(m.inventoryAlert||"")}</div>`}</div>
+      <div class="card" style="flex:1;min-width:200px;"><h3>Recommendation</h3>${canEdit?`<textarea style="width:100%;" onchange="updateHomeMonthlyField('${clientId}','${homeId}','recommendation',this.value)">${escHtml(m.recommendation)}</textarea>`:`<div class="small">${escHtml(m.recommendation||"")}</div>`}</div>
+    </div>
+  `;
+}
+function renderEstateCalendar(clientId, homeId, checklist){
+  const canEdit = estateCanEdit();
+  return `
+    <div class="card">
+      <h3>Annual Maintenance Calendar</h3>
+      <div class="row">
+        ${checklist.calendar.map((c,i)=>`
+          <div class="card" style="flex:1;min-width:200px;">
+            <h4>${escHtml(c.month)}</h4>
+            ${canEdit
+              ? `<textarea style="width:100%;" onchange="updateHomeCalendarMonth('${clientId}','${homeId}',${i},this.value)">${escHtml(c.items)}</textarea>`
+              : `<ul>${(c.items||"").split("\n").filter(Boolean).map(li=>`<li>${escHtml(li)}</li>`).join("")}</ul>`}
+          </div>`).join("")}
+      </div>
     </div>
   `;
 }
@@ -4934,9 +5232,10 @@ function renderAppShell(){
         { label:"Team", tabs:[["onboarding","Onboarding"],["team","Team"],["orgchart","Org Chart"],["goals","Goals"],["techSupport","Tech Support"]] }
       ]
     : [{ label:null, tabs:[["dashboard","Dashboard"],["tmcBrain","TMC Brain"],["clients","Clients"],["kanban","Task Board"],["calendar","Calendar"],["time","Time Tracking"],["vendors","Vendors"],["vendorTickets","Vendor Requests"],
-       ...(canSeeRenewalWork() ? [["touchpoints","Touchpoints"],["renewalsBoard","Renewals Board"]] : []),
+       ...(canSeeRenewalWork() ? [["touchpoints","Touchpoints"],["renewalsBoard","Renewals Board"],["payroll","Payroll"],["reports","Reports"],["renewals","Renewals"],["orgchart","Org Chart"]] : []),
+       ...(canLogOutreach() ? [["cardPurchases","Card Purchases"]] : []),
        ["team","Team"],["onboarding","Onboarding"],
-       ...(isDevDirector() ? [["goals","Goals"]] : []), ["techSupport","Tech Support"]] }];
+       ...((isDevDirector()||canSeeRenewalWork()) ? [["goals","Goals"]] : []), ["techSupport","Tech Support"]] }];
 
   app.innerHTML = `
     <div class="app-shell">
@@ -4986,22 +5285,22 @@ function renderMain(){
     case "clients": return state.selectedClientId ? renderClientCRM(state.selectedClientId) : renderClientsList();
     case "kanban": return renderKanban();
     case "time": return renderTimeTracking();
-    case "payroll": return state.role==="admin" ? renderPayrollTool() : "";
-    case "reports": return state.role==="admin" ? renderReportsTab() : "";
-    case "renewals": return state.role==="admin" ? renderRenewalsTab() : "";
+    case "payroll": return canSeeRenewalWork() ? renderPayrollTool() : "";
+    case "reports": return canSeeRenewalWork() ? renderReportsTab() : "";
+    case "renewals": return canSeeRenewalWork() ? renderRenewalsTab() : "";
     case "renewalsBoard": return canSeeRenewalWork() ? renderRenewalsBoardTab() : "";
     case "content": return (state.role==="admin" || (state.currentAssistant && state.currentAssistant.isContentCreator)) ? renderContentCalendarTab() : "";
     case "leads": return state.role==="admin" ? renderLeadOrganizerTab() : "";
     case "vendors": return renderVendorsTab();
     case "vendorTickets": return renderVendorTicketsTab();
     case "touchpoints": return canSeeRenewalWork() ? renderTouchpointsTab() : "";
-    case "cardPurchases": return state.role==="admin" ? renderCardPurchasesTab() : "";
+    case "cardPurchases": return canLogOutreach() ? renderCardPurchasesTab() : "";
     case "calendar": return (state.role==="admin" || state.role==="team") ? renderCalendarTab() : "";
-    case "goals": return (state.role==="admin" || isDevDirector()) ? renderGoalsTab() : "";
+    case "goals": return (state.role==="admin" || isDevDirector() || canSeeRenewalWork()) ? renderGoalsTab() : "";
     case "scorecard": return state.role==="admin" ? renderScorecardTab() : "";
     case "onboarding": return renderOnboarding();
     case "team": return state.role==="admin" ? renderTeamAdmin() : renderTeamDirectory();
-    case "orgchart": return state.role==="admin" ? renderOrgChart() : "";
+    case "orgchart": return (state.role==="admin" || canSeeRenewalWork()) ? renderOrgChart() : "";
     case "techSupport": return renderTechSupportTab();
     default: return "";
   }
