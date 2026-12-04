@@ -522,6 +522,7 @@ let state = {
   teamMemos: [],
   teamMemosLastFetchAt: 0,
   teamMemosFetchInFlight: false,
+  quickSignMode: false,
   supportTickets: [],
   activeTab: "dashboard",
   crmSubTab: "tasks",
@@ -1140,6 +1141,7 @@ async function boot(){
       // again IS how the follow-up touchpoint generation actually sees
       // the newly-set currentStage).
       if(state.role==="admin"){ migrateAllClientStages(); ensureAllClientTouchpoints(true); }
+      checkQuickSignLink();
       if(!state.modal) render();
     });
     subscribe("vendors", items=>{ state.vendors = items; state.vendorsReady = true; if(!state.modal) render(); });
@@ -4392,6 +4394,40 @@ function togglePortalSection(clientId, key, on){
   upsert("clients", clientId, { portalHidden });
   render();
 }
+// ---- Quick-sign link (textable, skips the portal login screen) ----
+// A dedicated token, separate from portalCode — portalCode is a long-lived,
+// human-typed login credential for the whole portal; this is a single-
+// purpose link meant to be pasted into a text message, that drops the
+// client straight onto their Service Agreement with no login step at all.
+// Reusing portalCode here would conflate "their ongoing portal password"
+// with "a link anyone who has this text can open," which is a different
+// risk profile — e.g. you wouldn't want texting this link to double as
+// handing out their permanent portal login.
+function generateQuickSignToken(){
+  const bytes = new Uint8Array(32);
+  (window.crypto||window.msCrypto).getRandomValues(bytes);
+  return Array.from(bytes, b=>b.toString(16).padStart(2,'0')).join('');
+}
+function quickSignLinkFor(client){
+  return location.origin + location.pathname + '#sign-' + client.quickSignToken;
+}
+async function copyQuickSignLink(clientId){
+  const client = state.clients.find(c=>c.id===clientId);
+  if(!client) return;
+  if(!client.quickSignToken){
+    const token = generateQuickSignToken();
+    const ok = await upsert('clients', clientId, { quickSignToken: token });
+    if(!ok) return;
+    client.quickSignToken = token;
+  }
+  const url = quickSignLinkFor(client);
+  try{
+    await navigator.clipboard.writeText(url);
+    alert('Link copied — paste it into a text to '+(client.name||'the client')+':\n\n'+url);
+  }catch(e){
+    prompt('Copy this link:', url);
+  }
+}
 function setPortalMainCode(clientId, code){
   code = (code||"").trim();
   const client = state.clients.find(c=>c.id===clientId);
@@ -5491,6 +5527,23 @@ function renderEstateSupplies(clientId, homeId, home){
   `;
 }
 
+// Checked once per clients snapshot (cheap no-op for everyone without a
+// #sign-... hash — bails before even touching state.clients) until a
+// matching token is found, since on a slow connection the very first
+// snapshot can arrive before this runs. Mirrors tryClientLogin's login
+// sequence, minus the portal code prompt — the token IS the credential.
+let quickSignChecked = false;
+function checkQuickSignLink(){
+  if(quickSignChecked) return;
+  const m = /^#sign-([a-f0-9]{20,})$/i.exec(location.hash);
+  if(!m){ quickSignChecked = true; return; }
+  const client = state.clients.find(c=>c.quickSignToken===m[1]);
+  if(!client) return; // keep retrying on later snapshots — clients may still be loading
+  quickSignChecked = true;
+  state.role = "client"; state.currentClientId = client.id; state.currentPortalUser = portalMainPerson(client);
+  state.view = "app"; state.quickSignMode = true;
+  subscribeAppData();
+}
 function tryClientLogin(code){
   if(FIREBASE_AVAILABLE && FIREBASE_CONFIGURED && !state.clientsReady){ alert(notReadyMessage()); return; }
   const login = findPortalLogin(code);
@@ -10496,6 +10549,13 @@ function renderContractSectionBody(client){
   const signed = !!client.contractSigned;
   const agreementHtml = signed && client.contractHtml ? client.contractHtml : clientAgreementHtml(client);
   return `
+    ${isStaff && !signed ? `
+    <div class="alert" style="margin-bottom:10px;">
+      <strong>Skip the email — text this instead:</strong> a one-tap link straight to this agreement (no portal login needed). They sign and enter payment info right there; once done, it shows them a thank-you screen with their portal link.
+      <div style="margin-top:8px;">
+        <button class="secondary" onclick="copyQuickSignLink('${client.id}')">${client.quickSignToken ? "Copy signing link" : "Create &amp; copy signing link"}</button>
+      </div>
+    </div>` : ""}
     <div class="small" style="margin-bottom:10px;">${isStaff ? "Review this agreement together with the client, then capture their signature below to confirm they've reviewed and agreed to the terms, including the selected membership tier and/or Home Reset package." : "Please review this agreement, then sign below to confirm you agree to the terms, including your selected membership tier and/or Home Reset package."}</div>
     <div style="max-height:420px;overflow-y:auto;border:1px solid var(--cream-dark);border-radius:8px;padding:14px 16px;background:#fff;font-size:13px;line-height:1.5;">${agreementHtml}</div>
     <div class="alert warn" style="margin-top:10px;">The signature captured below is a quick acknowledgment for our records — it is not a legally binding e-signature. For the version that legally binds the agreement, route it through a real e-signature tool (DocuSign, HelloSign, PandaDoc) or a wet-ink signature.</div>
@@ -15403,9 +15463,39 @@ async function submitClientTaskRequest(clientId){
   }
 }
 // --- Client portal (view-only) ---
+// The lightweight landing page for a texted quick-sign link — just the
+// Service Agreement (review, sign, enter payment), no portal nav/sidebar/
+// dashboard clutter. Flips to a thank-you screen once signed, with a
+// button that drops them into the full portal using the same already-
+// authenticated session (no second login needed).
+function renderQuickSignPortal(client){
+  const isSigned = !!(client.contractSigned || client.contractSignedExternally);
+  if(isSigned){
+    return app.innerHTML = `
+      <div class="center-screen">
+        <div class="login-box" style="width:480px;max-width:92vw;text-align:left;">
+          <div class="logo">The Modern Concierge</div>
+          <h2 style="margin-top:10px;">Thank you, ${escHtml(client.name)}! ✓</h2>
+          <p>Your Service Agreement is signed and your payment info is on file. From here you can submit requests, see your hours, and reach your assistant any time — that's all in your client portal:</p>
+          <button style="margin-top:6px;" onclick="state.quickSignMode=false;render();">Go to your portal →</button>
+          <p class="small" style="margin-top:14px;">Bookmark this page, or use your portal code on any device: <strong>${escHtml(client.portalCode||'')}</strong></p>
+        </div>
+      </div>`;
+  }
+  return app.innerHTML = `
+    <div class="center-screen">
+      <div class="login-box" style="width:680px;max-width:92vw;text-align:left;">
+        <div class="logo">The Modern Concierge</div>
+        <h2 style="margin-top:10px;">Welcome, ${escHtml(client.name)}</h2>
+        <p class="small">Please review and sign your Service Agreement below and enter your payment info — this is the one step needed to get started.</p>
+        <div class="card" style="margin-top:14px;">${renderContractSectionBody(client)}</div>
+      </div>
+    </div>`;
+}
 function renderClientPortal(){
   const client = state.clients.find(c=>c.id===state.currentClientId);
   if(!client){ app.innerHTML = `<div class="center-screen"><div class="login-box">Client not found. <button onclick="logout()">Back</button></div></div>`; return; }
+  if(state.quickSignMode) return renderQuickSignPortal(client);
   const used = hoursUsed(client.id);
   const overage = overageFor(client);
   const effectivePkg = effectivePackageHours(client);
