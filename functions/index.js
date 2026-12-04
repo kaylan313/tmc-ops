@@ -1699,13 +1699,20 @@ exports.disconnectGoogleCalendar = onCall(async (request) => {
 });
 
 // Claude connector: lets an assistant's own Claude account read and update
-// their own tasks, builds, goals and deadlines (nothing else). All logic
+// their own tasks, goals and deadlines (nothing else). All logic
 // and scoping live in claudeConnector.js; see the comment at its top.
 // Give Claude this function's run.app URL + "/mcp" (not the
 // cloudfunctions.net one), and grant allUsers the Cloud Run Invoker role on
 // it — the connector does its own sign-in and token checks.
 const { createClaudeConnector } = require("./claudeConnector");
 exports.claudeConnector = onRequest({ cors: false }, createClaudeConnector({ getDb: () => admin.firestore() }));
+
+// CardPointe card-on-file charging — scaffolded ahead of the actual API
+// credentials from our payment-processing partner. See the comment at the
+// top of cardpointe.js for how it's gated until those arrive.
+const cardpointe = require("./cardpointe");
+exports.saveCardOnFile = cardpointe.saveCardOnFile;
+exports.chargeClientCard = cardpointe.chargeClientCard;
 
 // ---- Automatic weekly client recaps (functions/weeklyReports.js) ----
 const createWeeklyReports = require("./weeklyReports");

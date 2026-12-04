@@ -9500,6 +9500,8 @@ ${client.contractSignatureDataUrl ? `<img src="${client.contractSignatureDataUrl
   URL.revokeObjectURL(url);
 }
 function renderPaymentSectionBody(client){
+  const card = client.cardOnFile;
+  const payments = (client.payments||[]).slice().reverse();
   return `
     <div class="small" style="margin-bottom:10px;">Confirm payment is set up before this client starts receiving support.</div>
     <label style="display:flex;align-items:center;gap:8px;margin-bottom:12px;">
@@ -9511,6 +9513,24 @@ function renderPaymentSectionBody(client){
       <input type="checkbox" ${client.paymentConfirmed?'checked':''} onchange="updateClientField('${client.id}','paymentConfirmed',this.checked)">
       Client has entered payment info and card on file is confirmed.
     </label>
+
+    <div style="margin-top:18px;padding-top:14px;border-top:1px solid var(--cream-dark);">
+      <div class="flex-between">
+        <label class="small" style="margin:0;">Card on file (CardPointe)</label>
+        <span class="badge">Not connected yet</span>
+      </div>
+      <div class="small" style="margin-top:4px;">
+        ${card ? `${escHtml(card.brand||'Card')} ending ${escHtml(card.last4)}, added ${new Date(card.addedAt).toLocaleDateString()} by ${escHtml(card.addedBy||'—')}.` : `No card on file.`}
+        Once our payment-processing partner's CardPointe credentials are added, this is where a card gets put on file and charged in real time — replacing the manual QuickBooks-then-click-done process, starting with Heidi's recurring billing.
+      </div>
+      ${payments.length ? `
+      <div class="table-scroll" style="margin-top:10px;"><table class="data-table">
+        <thead><tr><th>Date</th><th>Type</th><th>Description</th><th>Amount</th><th>Status</th></tr></thead>
+        <tbody>
+          ${payments.map(p=>`<tr><td>${new Date(p.processedAt).toLocaleDateString()}</td><td>${escHtml(p.type||'')}</td><td>${escHtml(p.description||'')}</td><td>$${Number(p.amount).toFixed(2)}</td><td>${escHtml(p.status||'')}</td></tr>`).join("")}
+        </tbody>
+      </table></div>` : `<div class="small" style="margin-top:6px;">No payments processed through the dashboard yet.</div>`}
+    </div>
   `;
 }
 function renderReferralStatus(client){
