@@ -3885,6 +3885,15 @@ function canLogOutreach(){
 function canManageRenewalContracts(){
   return state.role==="admin" || !!(state.currentAssistant && state.currentAssistant.isDocsLead);
 }
+// Same isDocsLead flag as canManageRenewalContracts() above, named for its
+// own call sites — Heidi actually runs payroll (marks periods paid, sets
+// bonuses, exports/emails reports), not just reviews it for context, per
+// Kaylan directly (Dec 2026). Tori (Ops Lead) can still see the Payroll tab
+// for hiring-rate context, but doesn't get these actions — that's not her
+// job, same reasoning this whole permissions scheme already follows.
+function canManagePayroll(){
+  return state.role==="admin" || !!(state.currentAssistant && state.currentAssistant.isDocsLead);
+}
 // Who should even SEE the Touchpoints / Renewals Board tabs — built for
 // Tori (outreach) and Heidi (contract/payment) specifically, per both
 // tabs' own on-page descriptions, so it's canLogOutreach() OR
@@ -11377,8 +11386,10 @@ function renderPayrollTool(){
       ${periodPaidKey ? `
       <div class="small" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--cream-dark);">
         ${periodIsPaid
-          ? `✓ ${periodLabel} (${formatPeriodRange(period)}) is marked paid. <a href="#" onclick="togglePayrollPeriodPaid('${periodPaidKey}',false);return false;">Undo</a>`
-          : `${periodLabel} (${formatPeriodRange(period)}) not yet marked paid. <a href="#" onclick="togglePayrollPeriodPaid('${periodPaidKey}',true);return false;">Mark as paid</a> — just an audit record for your own tracking; completed tasks clean themselves up automatically 60 days after completion regardless of this.`}
+          ? `✓ ${periodLabel} (${formatPeriodRange(period)}) is marked paid.${canManagePayroll() ? ` <a href="#" onclick="togglePayrollPeriodPaid('${periodPaidKey}',false);return false;">Undo</a>` : ""}`
+          : canManagePayroll()
+            ? `${periodLabel} (${formatPeriodRange(period)}) not yet marked paid. <a href="#" onclick="togglePayrollPeriodPaid('${periodPaidKey}',true);return false;">Mark as paid</a> — just an audit record for your own tracking; completed tasks clean themselves up automatically 60 days after completion regardless of this.`
+            : `${periodLabel} (${formatPeriodRange(period)}) not yet marked paid.`}
       </div>` : ""}
     </div>
 
@@ -11424,7 +11435,7 @@ function renderPayrollTool(){
     <div class="card">
       <div class="flex-between">
         <h3>Assistants — hours ${pf.adminOnly?'(admin/internal only) ':''}for ${periodLabel.toLowerCase()}</h3>
-        <button class="secondary" onclick="exportPayrollCsv()">Export CSV</button>
+        ${canManagePayroll() ? `<button class="secondary" onclick="exportPayrollCsv()">Export CSV</button>` : ""}
       </div>
       <div class="small" style="margin-bottom:8px;">${pf.assistantId==='all' ? 'Every assistant, including any former employee still owed hours from this range.' : 'Filtered to one assistant.'} Rates are editable on the Team tab. Drive time shown below is already included in Hours and already paid/billed as part of it — it's broken out here just so you can see it at a glance, not something to add on top.</div>
       <div class="table-scroll"><table class="data-table">
@@ -11442,7 +11453,7 @@ function renderPayrollTool(){
               <td>${hrs.toFixed(1)}</td>
               <td>${payrollRateLabel(a)}</td>
               <td>$${hourlyPay.toFixed(2)}</td>
-              <td>${isPayrollPeriodPreset
+              <td>${isPayrollPeriodPreset && canManagePayroll()
                 ? `<input id="bonus_tbl_${a.id}" type="number" step="1" min="0" placeholder="0" value="${bonus||''}" onchange="setAssistantBonus('${a.id}', payrollFilterPeriod(), parseFloat(this.value)||0)" style="width:80px;">`
                 : (bonus>0 ? '$'+bonus.toFixed(2) : "—")}</td>
               <td style="font-weight:600;">$${(hourlyPay+bonus).toFixed(2)}</td>
@@ -11487,10 +11498,11 @@ function renderPayrollTool(){
           <div>${a.name}${a.email ? "" : ' · <span style="color:var(--danger);">no email on file</span>'}</div>
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
             <span class="small">${report.totalHours.toFixed(1)} hrs · $${report.amountOwed.toFixed(2)}${extras.length?' (incl. '+extras.join(', ')+')':''}</span>
-            <div><label class="small">Bonus $</label><input id="bonus_${a.id}" type="number" step="1" min="0" placeholder="0" value="${bonus||''}" onchange="setAssistantBonus('${a.id}', resolvedPayrollReportPeriod(), parseFloat(this.value)||0)" style="width:90px;"></div>
+            ${canManagePayroll() ? `<div><label class="small">Bonus $</label><input id="bonus_${a.id}" type="number" step="1" min="0" placeholder="0" value="${bonus||''}" onchange="setAssistantBonus('${a.id}', resolvedPayrollReportPeriod(), parseFloat(this.value)||0)" style="width:90px;"></div>` : ""}
             <button class="secondary" onclick="downloadPayrollReport('${a.id}')">View</button>
+            ${canManagePayroll() ? `
             <button class="secondary" onclick="downloadPayrollReportFile('${a.id}')">Download</button>
-            <button onclick="emailPayrollReport('${a.id}')">Email</button>
+            <button onclick="emailPayrollReport('${a.id}')">Email</button>` : ""}
           </div>
         </div>`;
       }).join("")}
@@ -11500,7 +11512,9 @@ function renderPayrollTool(){
       <h3>Admin/internal hours budget</h3>
       <div class="small">Set the max hours per payroll period the team should spend on "Internal / Modern Co." work before it eats into margin.</div>
       <div class="row" style="margin-top:8px;">
-        <div><input id="internal_hours_budget" type="number" step="0.5" value="${state.settings.internalHoursBudget||''}" placeholder="e.g. 20" onchange="updateInternalBudget(this.value)"></div>
+        <div>${canManagePayroll()
+          ? `<input id="internal_hours_budget" type="number" step="0.5" value="${state.settings.internalHoursBudget||''}" placeholder="e.g. 20" onchange="updateInternalBudget(this.value)">`
+          : `${state.settings.internalHoursBudget||'No budget set'}`}</div>
       </div>
     </div>
 
@@ -11539,8 +11553,9 @@ function renderPayrollTool(){
                 <td>${status.paid}/${status.monthsElapsed} of 12 paid${status.stoppedEarly?' (cancelled)':''}</td>
                 <td>$${(status.owed*status.monthlyAmount).toFixed(2)}</td>
                 <td style="display:flex;gap:6px;">
+                  ${canManagePayroll() ? `
                   <button class="secondary" onclick="markReferralPayoutPaid('${c.id}')">Mark $${status.monthlyAmount} paid</button>
-                  <button class="secondary" onclick="writeOffReferralPayout('${c.id}')" title="Remove from this list without marking it paid — e.g. the referring employee or client is gone and it's not getting paid out">Write off</button>
+                  <button class="secondary" onclick="writeOffReferralPayout('${c.id}')" title="Remove from this list without marking it paid — e.g. the referring employee or client is gone and it's not getting paid out">Write off</button>` : ""}
                 </td>
               </tr>`).join("")}
           </tbody>
@@ -11646,7 +11661,14 @@ function saveActiveGoals(goals){
 // Firestore transaction and apply the same edit to them. The edit shows
 // instantly (applied to the local copy first) and the screen then catches
 // up with anything that changed elsewhere.
+// Admin can edit either goal set; a team member can only edit if they're
+// the Dev Director whose goals these are — goalsOwner() always resolves to
+// "dev" for any non-admin viewer, so without this, Tori/Heidi reaching this
+// tab via canSeeRenewalWork() could edit Hannah's goals too, which isn't
+// what giving them visibility into Goals was for.
+function canEditGoals(){ return state.role==="admin" || isDevDirector(); }
 function mutateActiveGoals(fn){
+  if(!canEditGoals()) return;
   const owner = goalsOwner(), year = selectedGoalsYear();
   const mainKey = owner==="admin" ? "adminGoals" : "devGoals", yearsKey = goalYearsKey(owner);
   const local = fn(activeGoals());
@@ -11775,11 +11797,12 @@ function renderGoalsTab(){
   const inYear = now >= yStart && now < yEnd;
   const isAdmin = state.role==="admin";
   const mine = goalsOwner()==="admin";
+  const canEdit = canEditGoals();
   const directorName = (state.settings.assistants.find(a=>a.isDevDirector)||{}).name || "Dev Director";
   const items = section => g.items.filter(i=>i.section===section);
   const addLabel = section => /^M\d+$/.test(section) ? `+ Add goal for ${DEV_GOAL_MONTHS[+section.slice(1)-1]}` : "+ Add goal";
   const checklist = section => `
-    ${items(section).map(i=> state.devGoalEditingId===i.id ? `
+    ${items(section).map(i=> canEdit && state.devGoalEditingId===i.id ? `
       <div class="checklist-item" style="flex-wrap:wrap;gap:6px;">
         <input id="dg_text_${i.id}" value="${escHtml(i.text)}" style="flex:2;min-width:200px;" onkeydown="if(event.key==='Enter')saveDevGoalEdit('${i.id}');if(event.key==='Escape')cancelDevGoalEdit();">
         <select id="dg_section_${i.id}" style="flex:1;min-width:170px;" title="Move to">
@@ -11789,12 +11812,13 @@ function renderGoalsTab(){
         <button class="secondary" onclick="cancelDevGoalEdit()">Cancel</button>
       </div>` : `
       <div class="checklist-item">
-        <input type="checkbox" ${i.done?'checked':''} onchange="updateDevGoalItem('${i.id}',{done:this.checked,doneAt:this.checked?new Date().toISOString():''})">
+        <input type="checkbox" ${i.done?'checked':''} ${canEdit?'':'disabled'} onchange="updateDevGoalItem('${i.id}',{done:this.checked,doneAt:this.checked?new Date().toISOString():''})">
         <span style="flex:1;${i.done?'text-decoration:line-through;opacity:.65;':''}">${escHtml(i.text)}${i.done&&i.doneAt?` <span class="small">· ${new Date(i.doneAt).toLocaleDateString()}</span>`:''}</span>
+        ${canEdit ? `
         <button class="secondary" style="padding:2px 8px;" title="Edit" onclick="editDevGoalItem('${i.id}')">✎</button>
-        <button class="secondary" style="padding:2px 8px;" title="Remove" onclick="removeDevGoalItem('${i.id}')">✕</button>
+        <button class="secondary" style="padding:2px 8px;" title="Remove" onclick="removeDevGoalItem('${i.id}')">✕</button>` : ""}
       </div>`).join("") || (/^M\d+$/.test(section) ? "" : `<div class="small">Nothing here yet.</div>`)}
-    <button class="secondary" style="margin-top:6px;padding:4px 10px;" onclick="addDevGoalItem('${section}')">${addLabel(section)}</button>`;
+    ${canEdit ? `<button class="secondary" style="margin-top:6px;padding:4px 10px;" onclick="addDevGoalItem('${section}')">${addLabel(section)}</button>` : ""}`;
   return `
     <div class="goals-switch-row">
       ${isAdmin ? `<div class="goals-owner-switch" role="tablist" aria-label="Whose goals">
@@ -11838,14 +11862,15 @@ function renderGoalsTab(){
     <div class="card">
       <h3>Wins log</h3>
       <div class="small" style="margin-bottom:6px;">${mine ? "Big and small wins for the business — a running record to look back on at the end of the year." : "Builds completed, clients brought in, hires made, positive client feedback — a running record to bring to the annual recap."}</div>
+      ${canEdit ? `
       <div style="display:flex;gap:6px;">
         <input id="dev_win_draft" value="${escHtml(state.devWinDraft||'')}" oninput="state.devWinDraft=this.value" placeholder="e.g. Client loved the new booking page">
         <button onclick="addDevGoalWin()">Add</button>
-      </div>
+      </div>` : ""}
       ${(g.wins||[]).map(w=>`
         <div class="list-item">
           <div>${escHtml(w.text)}</div>
-          <div style="display:flex;align-items:center;gap:8px;"><span class="small">${parseYMD(w.date).toLocaleDateString()}</span><button class="secondary" style="padding:2px 8px;" title="Edit" onclick="editDevGoalWin('${w.id}')">✎</button><button class="secondary" style="padding:2px 8px;" title="Remove" onclick="removeDevGoalWin('${w.id}')">✕</button></div>
+          <div style="display:flex;align-items:center;gap:8px;"><span class="small">${parseYMD(w.date).toLocaleDateString()}</span>${canEdit ? `<button class="secondary" style="padding:2px 8px;" title="Edit" onclick="editDevGoalWin('${w.id}')">✎</button><button class="secondary" style="padding:2px 8px;" title="Remove" onclick="removeDevGoalWin('${w.id}')">✕</button>` : ""}</div>
         </div>`).join("") || `<div class="small" style="margin-top:6px;">No wins logged yet.</div>`}
     </div>
   `;
@@ -13628,14 +13653,22 @@ function saveOrgChartRows(rows){
   upsert("settings","access", { orgChartRows: rows });
   render();
 }
+// Org chart editing is admin or Tori (Ops Lead, she handles it) — same
+// canLogOutreach() reuse as everywhere else that flag covers. The render
+// side already hides every edit control for anyone else; these are the
+// matching write-path guards (defense in depth, same pattern as
+// logTouchpointContact/updateRenewalHandoffStep elsewhere in this file).
 function addOrgChartRow(){
+  if(!canLogOutreach()) return;
   saveOrgChartRows([...getOrgChartRows(), { id:newId("ocrow"), seats:[] }]);
 }
 function removeOrgChartRow(rowId){
+  if(!canLogOutreach()) return;
   if(!confirm("Delete this whole row and every seat in it?")) return;
   saveOrgChartRows(getOrgChartRows().filter(r=>r.id!==rowId));
 }
 function moveOrgChartRow(rowId, dir){
+  if(!canLogOutreach()) return;
   const rows = getOrgChartRows().slice();
   const i = rows.findIndex(r=>r.id===rowId);
   const j = i+dir;
@@ -13644,16 +13677,19 @@ function moveOrgChartRow(rowId, dir){
   saveOrgChartRows(rows);
 }
 function addOrgChartSeat(rowId){
+  if(!canLogOutreach()) return;
   const seat = { id:newId("ocseat"), title:"Role", name:"Name", assistantId:null, dept:"ops", tag:"none", resp:[], flag:"", clientIds:[] };
   const rows = getOrgChartRows().map(r=>r.id===rowId ? { ...r, seats:[...r.seats, seat] } : r);
   saveOrgChartRows(rows);
   openOrgChartSeatEditor(rowId, seat.id);
 }
 function removeOrgChartSeat(rowId, seatId){
+  if(!canLogOutreach()) return;
   const rows = getOrgChartRows().map(r=>r.id===rowId ? { ...r, seats:r.seats.filter(s=>s.id!==seatId) } : r);
   saveOrgChartRows(rows);
 }
 function openOrgChartSeatEditor(rowId, seatId){
+  if(!canLogOutreach()) return;
   const row = getOrgChartRows().find(r=>r.id===rowId);
   const seat = row ? row.seats.find(s=>s.id===seatId) : null;
   if(!seat) return;
@@ -13693,6 +13729,7 @@ function seatCapacityStats(seat){
   return { perClient, totalWeek, totalPeriod: totalWeek*2, totalMonth: totalWeek*(365.25/12/7) };
 }
 function saveOrgChartSeatModal(rowId, seatId){
+  if(!canLogOutreach()) return;
   const seat = state.modal.seat;
   const title = (seat.title||"").trim();
   const name = (seat.name||"").trim();
@@ -13716,6 +13753,7 @@ function ocDragStart(e, rowId, seatId){
   e.dataTransfer.effectAllowed = "move";
 }
 function ocMoveSeat(fromRowId, seatId, toRowId, beforeSeatId){
+  if(!canLogOutreach()) return;
   const rows = getOrgChartRows().map(r=>({ ...r, seats:[...r.seats] }));
   const fromRow = rows.find(r=>r.id===fromRowId);
   const idx = fromRow.seats.findIndex(s=>s.id===seatId);
@@ -13743,21 +13781,23 @@ function ocDropOnRow(e, targetRowId){
 }
 function renderOrgChart(){
   const rows = getOrgChartRows();
+  const canEdit = canLogOutreach(); // admin or Tori (Ops Lead) — she handles the org chart
   return `
-    <div class="flex-between"><h2>Org Chart</h2><button onclick="addOrgChartRow()">+ Add row</button></div>
-    <div class="small" style="margin:-6px 0 14px;">Your team's structure, built to edit — drag a seat to move it, or click Edit to change its role, name, department color, tag, clients, or notes. Add a row when a new tier (like team leads) forms.</div>
+    <div class="flex-between"><h2>Org Chart</h2>${canEdit ? `<button onclick="addOrgChartRow()">+ Add row</button>` : ""}</div>
+    <div class="small" style="margin:-6px 0 14px;">${canEdit ? `Your team's structure, built to edit — drag a seat to move it, or click Edit to change its role, name, department color, tag, clients, or notes. Add a row when a new tier (like team leads) forms.` : `Your team's structure.`}</div>
     <div class="orgchart-wrap">
       ${rows.map((row,ri)=>`
         <div class="orgchart-row">
+          ${canEdit ? `
           <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap;">
             <button class="secondary" style="padding:2px 8px;" title="Move row up" ${ri===0?'disabled':''} onclick="moveOrgChartRow('${row.id}',-1)">↑</button>
             <button class="secondary" style="padding:2px 8px;" title="Move row down" ${ri===rows.length-1?'disabled':''} onclick="moveOrgChartRow('${row.id}',1)">↓</button>
             <button class="secondary" style="padding:2px 8px;" onclick="addOrgChartSeat('${row.id}')">+ Add seat</button>
             <button class="secondary" style="padding:2px 8px;" onclick="removeOrgChartRow('${row.id}')">✕ Delete row</button>
-          </div>
+          </div>` : ""}
           ${ri>0 ? `<div class="orgchart-bar"></div>` : ""}
-          <div class="orgchart-seats ${row.seats.length?'':'oc-empty'}" ondragover="event.preventDefault()" ondrop="ocDropOnRow(event,'${row.id}')">
-            ${row.seats.map(seat=>renderOrgChartSeat(row.id, seat)).join("") || `<div class="small">Drop a seat here, or "+ Add seat" above.</div>`}
+          <div class="orgchart-seats ${row.seats.length?'':'oc-empty'}" ${canEdit ? `ondragover="event.preventDefault()" ondrop="ocDropOnRow(event,'${row.id}')"` : ""}>
+            ${row.seats.map(seat=>renderOrgChartSeat(row.id, seat, canEdit)).join("") || `<div class="small">${canEdit ? `Drop a seat here, or "+ Add seat" above.` : "Nothing here yet."}</div>`}
           </div>
         </div>
       `).join("")}
@@ -13778,7 +13818,7 @@ function orgChartSeatDisplayName(seat){
   }
   return seat.name||'(unnamed)';
 }
-function renderOrgChartSeat(rowId, seat){
+function renderOrgChartSeat(rowId, seat, canEdit){
   const tagHtml = seat.tag==='new' ? `<span class="oc-tag new">New</span>` : seat.tag==='leaving' ? `<span class="oc-tag leaving">Leaving</span>` : "";
   const respHtml = (seat.resp||[]).map(line=>{
     const parts = line.split(" — ");
@@ -13786,10 +13826,10 @@ function renderOrgChartSeat(rowId, seat){
   }).join("");
   const capacity = seatCapacityStats(seat);
   return `
-    <div class="orgchart-seat dept-${seat.dept||'ops'}" draggable="true"
+    <div class="orgchart-seat dept-${seat.dept||'ops'}" ${canEdit ? `draggable="true"
       ondragstart="ocDragStart(event,'${rowId}','${seat.id}')"
       ondragover="event.preventDefault()"
-      ondrop="ocDrop(event,'${rowId}','${seat.id}')">
+      ondrop="ocDrop(event,'${rowId}','${seat.id}')"` : ""}>
       <div class="oc-head">
         <div class="oc-title">${seat.title||''}${tagHtml}</div>
         <div class="oc-name ${seat.tag==='leaving'?'leaving':''}">${orgChartSeatDisplayName(seat)}</div>
@@ -13807,9 +13847,10 @@ function renderOrgChartSeat(rowId, seat){
         ${respHtml ? `<ul class="oc-resp">${respHtml}</ul>` : ""}
         ${seat.flag ? `<div class="oc-flag">${seat.flag}</div>` : ""}
       </div>` : ""}
+      ${canEdit ? `
       <div class="oc-actions">
         <button class="secondary" style="padding:2px 8px;" onclick="openOrgChartSeatEditor('${rowId}','${seat.id}')">Edit</button>
-      </div>
+      </div>` : ""}
     </div>
   `;
 }
