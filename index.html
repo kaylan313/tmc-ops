@@ -539,16 +539,6 @@ let state = {
   // portal (separate from selectedHomeId, which is the admin/team CRM
   // drill-in state) — only meaningful when state.role==="client".
   clientSelectedHomeId: null,
-  // Financials view filter — view-only, never written to Firestore. Shared
-  // across homes like homeSubTab/homeChecklistSubTab since only one home is
-  // ever open at a time.
-  estateFinFilter: {
-    mode: "month",
-    period: new Date().toISOString().slice(0,7),
-    rangeStart: "", rangeEnd: "",
-    compareOn: false,
-    comparePeriod: ""
-  },
   modal: null,
   timeFilter: { preset: "last30", customStart: null, customEnd: null, assistantId: "all", taskId: null, sort: "clockInDesc" },
   payrollFilter: { preset: "period", assistantId: "all", adminOnly: false },
@@ -4632,13 +4622,18 @@ function archiveHome(clientId, homeId, archived){
 function openHome(clientId, homeId){ state.selectedHomeId = homeId; state.homeSubTab = "overview"; ensureHomeFilesSubscribed(clientId, homeId); render(); }
 function closeHome(){ state.selectedHomeId = null; render(); }
 // More tabs land here as sections are ported from estate-manager (projects,
-// vendors, financials, documents, preferences, supplies).
-const HOME_SUBTABS = [["overview","Overview"],["checklist","Checklist"],["projects","Projects"],["vendors","Vendors"],["financials","Financials"],["documents","Documents"],["preferences","Preferences"],["supplies","Supplies"]];
+// utilities, documents, preferences, supplies).
+const HOME_SUBTABS = [["overview","Overview"],["checklist","Checklist"],["projects","Projects"],["utilities","Utilities & Services"],["documents","Documents"],["preferences","Preferences"],["supplies","Supplies"]];
 // Mirrors the original estate-manager app's homeowner role, which saw every
 // tab except Financials (and, within Checklist, Daily Inspection) — kept
-// admin/team-only rather than built out as a homeowner-facing summary.
+// admin/team-only rather than built out as a homeowner-facing summary. The
+// old Vendors + Financials tabs merged into one Utilities & Services tab
+// (name/company/login/responsible party/cost/frequency per entry), and per
+// product decision it's fully visible to clients — it's their home and their
+// bills — so there's no more subtab-level exclusion, only Daily Inspection
+// (see visibleChecklistSubtabs) stays admin/team-only.
 function visibleHomeSubtabs(){
-  return state.role==="client" ? HOME_SUBTABS.filter(([key])=>key!=="financials") : HOME_SUBTABS;
+  return HOME_SUBTABS;
 }
 function renderClientHomes(client){
   ensureHomesSubscribed(client.id);
@@ -4694,8 +4689,7 @@ function renderHomeDetail(client, home){
     ${state.homeSubTab==="overview" ? renderEstateOverview(client.id, home.id, home) : ""}
     ${state.homeSubTab==="checklist" ? renderEstateChecklist(client.id, home.id, home) : ""}
     ${state.homeSubTab==="projects" ? renderEstateProjects(client.id, home.id, home) : ""}
-    ${state.homeSubTab==="vendors" ? renderEstateVendors(client.id, home.id, home) : ""}
-    ${state.homeSubTab==="financials" ? renderEstateFinancials(client.id, home.id, home) : ""}
+    ${state.homeSubTab==="utilities" ? renderEstateUtilities(client.id, home.id, home) : ""}
     ${state.homeSubTab==="documents" ? renderEstateDocuments(client.id, home.id, home) : ""}
     ${state.homeSubTab==="preferences" ? renderEstatePreferences(client.id, home.id, home) : ""}
     ${state.homeSubTab==="supplies" ? renderEstateSupplies(client.id, home.id, home) : ""}
@@ -4710,7 +4704,7 @@ function renderEstateOverview(clientId, homeId, home){
     <div class="card">
       <h3>${escHtml(home.label||'Overview')}</h3>
       ${home.address?`<div class="small" style="margin-bottom:8px;">${escHtml(home.address)}</div>`:""}
-      <div class="small">Use the tabs above for this home's checklist, projects, vendors${estateCanEdit()?", financials,":""} documents, preferences, and supplies.</div>
+      <div class="small">Use the tabs above for this home's checklist, projects, utilities &amp; services, documents, preferences, and supplies.</div>
     </div>
   `;
 }
@@ -4749,7 +4743,7 @@ function renderClientEstateCard(client){
       ${state.homeSubTab==="overview" ? renderEstateOverview(client.id, home.id, home) : ""}
       ${state.homeSubTab==="checklist" ? renderEstateChecklist(client.id, home.id, home) : ""}
       ${state.homeSubTab==="projects" ? renderEstateProjects(client.id, home.id, home) : ""}
-      ${state.homeSubTab==="vendors" ? renderEstateVendors(client.id, home.id, home) : ""}
+      ${state.homeSubTab==="utilities" ? renderEstateUtilities(client.id, home.id, home) : ""}
       ${state.homeSubTab==="documents" ? renderEstateDocuments(client.id, home.id, home) : ""}
       ${state.homeSubTab==="preferences" ? renderEstatePreferences(client.id, home.id, home) : ""}
       ${state.homeSubTab==="supplies" ? renderEstateSupplies(client.id, home.id, home) : ""}
@@ -5113,229 +5107,103 @@ function renderEstateProjects(clientId, homeId, home){
   `;
 }
 
-// ---- Estate Manager: Vendors ----
-// Same {service, company, contact, schedule, directoryVendorId} shape as the
-// legacy client-level "Vendors & Recurring Services" field it replaces (see
-// updateVendorField/addVendor/removeVendor) so a client's existing vendors
-// migrate in untouched when their first home is created (see addHome).
-function homeVendors(home){ return home.vendors || []; }
-function saveVendors(clientId, homeId, updater){
+// ---- Estate Manager: Utilities & Services ----
+// Merges what used to be two separate tabs (Vendors & Recurring Services, and
+// a raw Financials transaction ledger) into one guided reference: for each
+// recurring bill/service, who's the provider, what's the login, who's
+// responsible, and what it costs. Not a bookkeeping log — see CLAUDE.md/plan
+// notes for why the ledger was dropped. Row shape: {name, company, loginInfo,
+// responsibleParty, cost, frequency, directoryVendorId}. Falls back to the
+// pre-merge {service, company, contact, schedule} shape (itself migrated from
+// a client's legacy flat vendors[] field — see addHome) for any home created
+// before this merge; first edit upgrades it to the new shape on save.
+function homeUtilities(home){
+  if(home.utilities) return home.utilities;
+  return (home.vendors||[]).map(v=>({
+    name: v.service!=null ? v.service : (v.name||''),
+    company: v.company!=null ? v.company : (v.name||''),
+    loginInfo: '',
+    responsibleParty: v.contact!=null ? v.contact : (v.phone||''),
+    cost: '',
+    frequency: v.schedule||'',
+    directoryVendorId: v.directoryVendorId||null,
+  }));
+}
+function saveUtilities(clientId, homeId, updater){
   const home = currentHome(clientId, homeId);
   if(!home) return;
-  const vendors = homeVendors(home).map(v=>({ ...v }));
-  updater(vendors);
-  upsertHome(clientId, homeId, { vendors });
+  const utilities = homeUtilities(home).map(u=>({ ...u }));
+  updater(utilities);
+  upsertHome(clientId, homeId, { utilities });
 }
-function addHomeVendor(clientId, homeId){
+function addHomeUtility(clientId, homeId){
   const d = clientDraft(clientId);
-  const service = (d.hvService||"").trim();
-  const company = (d.hvCompany||"").trim();
-  const contact = (d.hvContact||"").trim();
-  const schedule = (d.hvSchedule||"").trim();
-  if(!service && !company){ alert("Please enter at least a service or company name."); return; }
-  saveVendors(clientId, homeId, vendors=>{ vendors.push({ service, company, contact, schedule }); });
-  d.hvService = ""; d.hvCompany = ""; d.hvContact = ""; d.hvSchedule = "";
+  const name = (d.huName||"").trim();
+  const company = (d.huCompany||"").trim();
+  const loginInfo = (d.huLogin||"").trim();
+  const responsibleParty = (d.huResponsible||"").trim();
+  const cost = (d.huCost||"").trim();
+  const frequency = (d.huFrequency||"").trim();
+  if(!name && !company){ alert("Please enter at least a name or company."); return; }
+  saveUtilities(clientId, homeId, utilities=>{ utilities.push({ name, company, loginInfo, responsibleParty, cost, frequency, directoryVendorId:null }); });
+  d.huName = ""; d.huCompany = ""; d.huLogin = ""; d.huResponsible = ""; d.huCost = ""; d.huFrequency = "";
 }
-function updateHomeVendor(clientId, homeId, index, field, value){
-  saveVendors(clientId, homeId, vendors=>{ if(vendors[index]) vendors[index][field] = value; });
+function updateHomeUtility(clientId, homeId, index, field, value){
+  saveUtilities(clientId, homeId, utilities=>{ if(utilities[index]) utilities[index][field] = value; });
 }
-function removeHomeVendor(clientId, homeId, index){
-  saveVendors(clientId, homeId, vendors=>{ vendors.splice(index,1); });
+function removeHomeUtility(clientId, homeId, index){
+  saveUtilities(clientId, homeId, utilities=>{ utilities.splice(index,1); });
 }
-function renderEstateVendors(clientId, homeId, home){
+function renderEstateUtilities(clientId, homeId, home){
   const canEdit = estateCanEdit();
-  const vendors = homeVendors(home);
+  const utilities = homeUtilities(home);
   const d = clientDraft(clientId);
   return `
     <div class="card">
-      <h3>Vendors &amp; Recurring Services</h3>
-      <div class="small" style="margin-bottom:8px;">Lawn care, house cleaning, trash pickup, pool service, etc. — one-click contacts for this home.</div>
-      ${vendors.map((v,i)=>{
-        const linked = v.directoryVendorId ? (state.vendors||[]).find(dv=>dv.id===v.directoryVendorId) : null;
-        // Fall back to legacy name/phone fields for vendor entries migrated
-        // from a client's old flat vendors[] that predate the
-        // service/company/contact/schedule shape.
-        const company = v.company!=null ? v.company : (v.name||'');
-        const contact = v.contact!=null ? v.contact : (v.phone||'');
+      <h3>Utilities &amp; Services</h3>
+      <div class="small" style="margin-bottom:8px;">Electric, Water, WiFi, Lawncare, Maid, Christmas Lights, etc. — who the provider is, the login, who's responsible, and what it costs.</div>
+      ${utilities.map((u,i)=>{
+        const linked = u.directoryVendorId ? (state.vendors||[]).find(dv=>dv.id===u.directoryVendorId) : null;
         return `
         <div style="margin-bottom:10px;padding-bottom:10px;border-bottom:1px solid var(--cream-dark);">
           ${canEdit?`
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-            <input value="${escHtml(v.service||'')}" placeholder="Service" style="max-width:150px;" onchange="updateHomeVendor('${clientId}','${homeId}',${i},'service',this.value)">
-            <input value="${escHtml(company)}" placeholder="Company" style="max-width:150px;" onchange="updateHomeVendor('${clientId}','${homeId}',${i},'company',this.value)">
-            <input value="${escHtml(contact)}" placeholder="Contact (name, phone, or email)" style="max-width:180px;" onchange="updateHomeVendor('${clientId}','${homeId}',${i},'contact',this.value)">
-            <input value="${escHtml(v.schedule||'')}" placeholder="Schedule — e.g. Every Monday @ 9am" style="min-width:200px;" onchange="updateHomeVendor('${clientId}','${homeId}',${i},'schedule',this.value)">
-            <a href="#" onclick="removeHomeVendor('${clientId}','${homeId}',${i});return false;">Remove</a>
+            <input value="${escHtml(u.name||'')}" placeholder="Name — e.g. Electric" style="max-width:150px;" onchange="updateHomeUtility('${clientId}','${homeId}',${i},'name',this.value)">
+            <input value="${escHtml(u.company||'')}" placeholder="Company" style="max-width:150px;" onchange="updateHomeUtility('${clientId}','${homeId}',${i},'company',this.value)">
+            <input value="${escHtml(u.responsibleParty||'')}" placeholder="Who's responsible (name, phone, or email)" style="max-width:200px;" onchange="updateHomeUtility('${clientId}','${homeId}',${i},'responsibleParty',this.value)">
+            <a href="#" onclick="removeHomeUtility('${clientId}','${homeId}',${i});return false;">Remove</a>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px;">
+            <input value="${escHtml(u.loginInfo||'')}" placeholder="Login / account info" style="min-width:220px;" onchange="updateHomeUtility('${clientId}','${homeId}',${i},'loginInfo',this.value)">
+            <input value="${escHtml(u.cost||'')}" placeholder="Cost — e.g. $140/mo" style="max-width:150px;" onchange="updateHomeUtility('${clientId}','${homeId}',${i},'cost',this.value)">
+            <input value="${escHtml(u.frequency||'')}" placeholder="Frequency — e.g. Every Monday, Annually in November" style="min-width:220px;" onchange="updateHomeUtility('${clientId}','${homeId}',${i},'frequency',this.value)">
           </div>
           <div style="display:flex;gap:8px;align-items:center;margin-top:6px;flex-wrap:wrap;">
             <label class="small">Company directory</label>
-            <select onchange="updateHomeVendor('${clientId}','${homeId}',${i},'directoryVendorId',this.value||null)">
+            <select onchange="updateHomeUtility('${clientId}','${homeId}',${i},'directoryVendorId',this.value||null)">
               <option value="">— Not linked / one-off —</option>
-              ${(state.vendors||[]).slice().sort((a,b)=>(a.name||'').localeCompare(b.name||'')).map(dv=>`<option value="${dv.id}" ${v.directoryVendorId===dv.id?'selected':''}>${escHtml(dv.name||'(unnamed)')}${dv.profession?' — '+escHtml(dv.profession):''}</option>`).join("")}
+              ${(state.vendors||[]).slice().sort((a,b)=>(a.name||'').localeCompare(b.name||'')).map(dv=>`<option value="${dv.id}" ${u.directoryVendorId===dv.id?'selected':''}>${escHtml(dv.name||'(unnamed)')}${dv.profession?' — '+escHtml(dv.profession):''}</option>`).join("")}
             </select>
             ${linked ? `<span class="small">${linked.rating?'&#9733;'.repeat(linked.rating):'Not rated'}${linked.commissionPercent!=null?' &middot; '+linked.commissionPercent+'% commission':''}</span>` : ""}
           </div>
           `:`
-          <div><b>${escHtml(v.service||'')}</b>${company?' — '+escHtml(company):''}</div>
-          <div class="small">${escHtml(contact)}${v.schedule?' &middot; '+escHtml(v.schedule):''}</div>
+          <div><b>${escHtml(u.name||'')}</b>${u.company?' — '+escHtml(u.company):''}${u.cost?' &middot; '+escHtml(u.cost):''}</div>
+          <div class="small">${escHtml(u.responsibleParty||'')}${u.frequency?' &middot; '+escHtml(u.frequency):''}</div>
+          ${u.loginInfo?`<div class="small">Login: ${escHtml(u.loginInfo)}</div>`:""}
           `}
         </div>`;
-      }).join("") || `<div class="small">No vendors on file.</div>`}
+      }).join("") || `<div class="small">No utilities or services on file yet.</div>`}
       ${canEdit?`
       <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap;">
-        <input value="${escHtml(d.hvService||'')}" oninput="clientDraft('${clientId}').hvService=this.value" placeholder="Service" style="max-width:150px;">
-        <input value="${escHtml(d.hvCompany||'')}" oninput="clientDraft('${clientId}').hvCompany=this.value" placeholder="Company" style="max-width:150px;">
-        <input value="${escHtml(d.hvContact||'')}" oninput="clientDraft('${clientId}').hvContact=this.value" placeholder="Contact (name, phone, or email)" style="max-width:180px;">
-        <input value="${escHtml(d.hvSchedule||'')}" oninput="clientDraft('${clientId}').hvSchedule=this.value" placeholder="Schedule — e.g. Every Monday @ 9am" style="min-width:200px;">
-        <button class="secondary" onclick="addHomeVendor('${clientId}','${homeId}')">Add</button>
+        <input value="${escHtml(d.huName||'')}" oninput="clientDraft('${clientId}').huName=this.value" placeholder="Name — e.g. Electric" style="max-width:150px;">
+        <input value="${escHtml(d.huCompany||'')}" oninput="clientDraft('${clientId}').huCompany=this.value" placeholder="Company" style="max-width:150px;">
+        <input value="${escHtml(d.huResponsible||'')}" oninput="clientDraft('${clientId}').huResponsible=this.value" placeholder="Who's responsible" style="max-width:180px;">
+        <input value="${escHtml(d.huLogin||'')}" oninput="clientDraft('${clientId}').huLogin=this.value" placeholder="Login / account info" style="min-width:200px;">
+        <input value="${escHtml(d.huCost||'')}" oninput="clientDraft('${clientId}').huCost=this.value" placeholder="Cost — e.g. $140/mo" style="max-width:150px;">
+        <input value="${escHtml(d.huFrequency||'')}" oninput="clientDraft('${clientId}').huFrequency=this.value" placeholder="Frequency" style="min-width:180px;">
+        <button class="secondary" onclick="addHomeUtility('${clientId}','${homeId}')">Add</button>
       </div>`:""}
     </div>
-  `;
-}
-
-// ---- Estate Manager: Financials ----
-// Ported from estate-manager/index.html (renderFinancials). The month/range
-// filter (estateFinFilter) is view-only, never written to Firestore, and
-// shared across whichever home is open — same pattern as homeSubTab.
-function defaultFinancials(){ return { ytd:0, outstanding:0, transactions:[] }; }
-function homeFinancials(home){
-  const d = defaultFinancials();
-  const f = home.financials || {};
-  return { ytd: f.ytd||0, outstanding: f.outstanding||0, transactions: f.transactions||d.transactions };
-}
-function saveFinancials(clientId, homeId, updater){
-  const home = currentHome(clientId, homeId);
-  if(!home) return;
-  const financials = homeFinancials(home);
-  updater(financials);
-  upsertHome(clientId, homeId, { financials });
-}
-function updateHomeFinField(clientId, homeId, key, value, isNum){
-  saveFinancials(clientId, homeId, f=>{ f[key] = isNum ? (parseFloat(value)||0) : value; });
-}
-function addHomeTransaction(clientId, homeId){
-  saveFinancials(clientId, homeId, f=>{
-    f.transactions.unshift({ id:newId("tx"), date:new Date().toISOString().slice(0,10), vendor:"", category:"", amount:0 });
-  });
-}
-function updateHomeTransaction(clientId, homeId, id, key, value){
-  saveFinancials(clientId, homeId, f=>{
-    const t = f.transactions.find(x=>x.id===id);
-    if(t) t[key] = key==="amount" ? (parseFloat(value)||0) : value;
-  });
-}
-function removeHomeTransaction(clientId, homeId, id){
-  saveFinancials(clientId, homeId, f=>{ f.transactions = f.transactions.filter(x=>x.id!==id); });
-}
-// Legacy free-text dates (pre-dating this filter) fail open — always shown —
-// rather than silently vanishing from a filtered view.
-function isIsoDate(s){ return typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s); }
-function formatDateDisplay(iso){
-  if(!isIsoDate(iso)) return iso || "—";
-  const d = new Date(iso + "T00:00:00");
-  return d.toLocaleDateString(undefined, { month:"short", day:"numeric", year:"numeric" });
-}
-function monthRange(m){
-  const parts = (m || "").split("-");
-  const y = parseInt(parts[0], 10), mo = parseInt(parts[1], 10);
-  if(!y || !mo) return { start:"0000-01-01", end:"9999-12-31" };
-  const lastDay = new Date(y, mo, 0).getDate();
-  return { start: m + "-01", end: m + "-" + String(lastDay).padStart(2,"0") };
-}
-function priorYearMonth(m){
-  const parts = (m || "").split("-");
-  if(parts.length !== 2) return m;
-  return (parseInt(parts[0],10) - 1) + "-" + parts[1];
-}
-function currentFinRange(){
-  const f = state.estateFinFilter;
-  if(f.mode === "custom") return { start: f.rangeStart || "0000-01-01", end: f.rangeEnd || "9999-12-31" };
-  return monthRange(f.period);
-}
-function compareFinRange(){
-  const f = state.estateFinFilter;
-  if(!f.compareOn) return null;
-  return monthRange(f.comparePeriod || priorYearMonth(f.period));
-}
-function txInRange(t, range){
-  if(!isIsoDate(t.date)) return true;
-  return t.date >= range.start && t.date <= range.end;
-}
-function setFinMode(mode){ state.estateFinFilter.mode = mode; render(); }
-function setFinPeriod(value){ state.estateFinFilter.period = value; render(); }
-function setFinRangeStart(value){ state.estateFinFilter.rangeStart = value; render(); }
-function setFinRangeEnd(value){ state.estateFinFilter.rangeEnd = value; render(); }
-function setFinCompareOn(on){
-  state.estateFinFilter.compareOn = on;
-  if(on && !state.estateFinFilter.comparePeriod) state.estateFinFilter.comparePeriod = priorYearMonth(state.estateFinFilter.period);
-  render();
-}
-function setFinComparePeriod(value){ state.estateFinFilter.comparePeriod = value; render(); }
-function estateTxTableRows(clientId, homeId, txs, canEdit){
-  return txs.map(t=>`<tr>
-    <td class="mono">${canEdit?`<input type="date" value="${isIsoDate(t.date)?t.date:''}" onchange="updateHomeTransaction('${clientId}','${homeId}','${t.id}','date',this.value)">`:formatDateDisplay(t.date)}</td>
-    <td>${canEdit?`<input value="${escHtml(t.vendor)}" onchange="updateHomeTransaction('${clientId}','${homeId}','${t.id}','vendor',this.value)">`:escHtml(t.vendor)}</td>
-    <td>${canEdit?`<input value="${escHtml(t.category)}" onchange="updateHomeTransaction('${clientId}','${homeId}','${t.id}','category',this.value)">`:escHtml(t.category)}</td>
-    <td style="text-align:right;">${canEdit?`<input type="number" value="${t.amount}" style="max-width:100px;" onchange="updateHomeTransaction('${clientId}','${homeId}','${t.id}','amount',this.value)">`:`$${(t.amount||0).toLocaleString()}`}</td>
-    ${canEdit?`<td><a href="#" onclick="removeHomeTransaction('${clientId}','${homeId}','${t.id}');return false;">Remove</a></td>`:""}
-  </tr>`).join("");
-}
-function renderEstateFinancials(clientId, homeId, home){
-  const canEdit = estateCanEdit();
-  const f = homeFinancials(home);
-  const ff = state.estateFinFilter;
-  const range = currentFinRange();
-  const cmpRange = compareFinRange();
-  const txs = f.transactions.filter(t=>txInRange(t, range)).sort((a,b)=>(b.date||"").localeCompare(a.date||""));
-  const total = txs.reduce((s,t)=>s+(t.amount||0),0);
-  const cmpTxs = cmpRange ? f.transactions.filter(t=>txInRange(t, cmpRange)).sort((a,b)=>(b.date||"").localeCompare(a.date||"")) : [];
-  const cmpTotal = cmpTxs.reduce((s,t)=>s+(t.amount||0),0);
-  const delta = cmpRange && cmpTotal > 0 ? Math.round(((total - cmpTotal) / cmpTotal) * 100) : null;
-  const periodLabel = ff.mode==="custom"
-    ? `${range.start} &rarr; ${range.end}`
-    : new Date(ff.period + "-01T00:00:00").toLocaleDateString(undefined,{month:"long", year:"numeric"});
-  const cmpLabel = cmpRange ? new Date((ff.comparePeriod||priorYearMonth(ff.period)) + "-01T00:00:00").toLocaleDateString(undefined,{month:"long", year:"numeric"}) : "";
-  return `
-    <div class="card">
-      <div class="row" style="align-items:flex-end;flex-wrap:wrap;">
-        <div><label class="small">View</label>
-          <select onchange="setFinMode(this.value)">
-            <option value="month" ${ff.mode==='month'?'selected':''}>Single month</option>
-            <option value="custom" ${ff.mode==='custom'?'selected':''}>Custom range</option>
-          </select>
-        </div>
-        ${ff.mode==='month' ? `
-        <div><label class="small">Period</label><input type="month" value="${ff.period}" onchange="setFinPeriod(this.value)"></div>` : `
-        <div><label class="small">From</label><input type="date" value="${ff.rangeStart}" onchange="setFinRangeStart(this.value)"></div>
-        <div><label class="small">To</label><input type="date" value="${ff.rangeEnd}" onchange="setFinRangeEnd(this.value)"></div>`}
-        <label class="small" style="display:flex;align-items:center;gap:6px;">
-          <input type="checkbox" ${ff.compareOn?'checked':''} onchange="setFinCompareOn(this.checked)"> Compare to another month
-        </label>
-        ${ff.compareOn ? `<div><label class="small">Compare to</label><input type="month" value="${ff.comparePeriod||priorYearMonth(ff.period)}" onchange="setFinComparePeriod(this.value)"></div>` : ""}
-      </div>
-      <div class="small" style="margin-top:8px;">Rows with an older free-text date (from before this filter existed) always show up regardless of the range.</div>
-    </div>
-    <div class="row" style="margin-top:10px;">
-      <div class="card" style="flex:1;min-width:160px;"><div class="small">${escHtml(periodLabel)}</div><h3>$${total.toLocaleString()}</h3><div class="small">${txs.length} transaction${txs.length===1?'':'s'}</div></div>
-      ${cmpRange?`<div class="card" style="flex:1;min-width:160px;"><div class="small">${escHtml(cmpLabel)}</div><h3>$${cmpTotal.toLocaleString()}</h3><div class="small">${delta===null?`${cmpTxs.length} transaction${cmpTxs.length===1?'':'s'}`:`${delta>0?'&#9650;':'&#9660;'} ${Math.abs(delta)}% vs. this period`}</div></div>`:""}
-      <div class="card" style="flex:1;min-width:160px;"><div class="small">Year to Date</div>${canEdit?`<input type="number" value="${f.ytd}" onchange="updateHomeFinField('${clientId}','${homeId}','ytd',this.value,true)">`:`<h3>$${f.ytd.toLocaleString()}</h3>`}</div>
-      <div class="card" style="flex:1;min-width:160px;"><div class="small">Outstanding Invoices</div>${canEdit?`<input type="number" value="${f.outstanding}" onchange="updateHomeFinField('${clientId}','${homeId}','outstanding',this.value,true)">`:`<h3>${f.outstanding}</h3>`}</div>
-    </div>
-    <div class="card" style="margin-top:10px;">
-      <div style="display:flex;justify-content:space-between;align-items:center;"><h3>Transactions — ${escHtml(periodLabel)}</h3>${canEdit?`<button class="secondary" onclick="addHomeTransaction('${clientId}','${homeId}')">+ Add</button>`:""}</div>
-      <table style="width:100%;">
-        <tr><th>Date</th><th>Vendor</th><th>Category</th><th style="text-align:right;">Amount</th>${canEdit?"<th></th>":""}</tr>
-        ${txs.length ? estateTxTableRows(clientId, homeId, txs, canEdit) : `<tr><td colspan="5" class="small">No transactions in this period.</td></tr>`}
-      </table>
-    </div>
-    ${cmpRange ? `
-    <div class="card" style="margin-top:10px;">
-      <h3>Same period comparison — ${escHtml(cmpLabel)}</h3>
-      <table style="width:100%;">
-        <tr><th>Date</th><th>Vendor</th><th>Category</th><th style="text-align:right;">Amount</th>${canEdit?"<th></th>":""}</tr>
-        ${cmpTxs.length ? estateTxTableRows(clientId, homeId, cmpTxs, canEdit) : `<tr><td colspan="5" class="small">No transactions in ${escHtml(cmpLabel)}.</td></tr>`}
-      </table>
-    </div>` : ""}
   `;
 }
 
