@@ -785,6 +785,13 @@ function ensureHomesSubscribed(clientId){
   if(!db) return; // local-only mode: homesByClient is already the full source of truth
   subscribeHomes(clientId);
 }
+// Whether this client has at least one active (non-archived) Estate Manager
+// home — used to hide the old client-level Vendors & Recurring Services /
+// Home Inspection Calendar / home-prefs fields once their per-home
+// replacements exist, so the data isn't shown in two places at once.
+function clientHasEstateHomes(clientId){
+  return (state.homesByClient[clientId]||[]).some(h=>!h.archived);
+}
 // Mirrors subscribeHomes, scoped to one home's documentFiles/photos
 // subcollections. Only subscribed once a home is actually opened
 // (see openHome) — never for every home on a client's homes list.
@@ -10066,6 +10073,11 @@ function renderProfileSection(key, title, bodyHtml){
   `;
 }
 function renderClientProfile(client){
+  // Subscribed defensively here (not just when the Estate Manager subtab is
+  // opened) so clientHasEstateHomes below is accurate even if staff view
+  // Profile first — ensureHomesSubscribed no-ops after the first call.
+  ensureHomesSubscribed(client.id);
+  const estateHomes = clientHasEstateHomes(client.id);
   const p = client.profile || {};
   const serviceType = p.serviceType || "home";
   const showHome = serviceType==="home" || serviceType==="both";
@@ -10131,13 +10143,15 @@ function renderClientProfile(client){
         <button class="secondary" onclick="addFamilyMember('${client.id}')">Add</button>
       </div>
     </div>
+    ${estateHomes ? `<div class="small" style="margin-top:12px;color:#8a7a72;">Home access, weekly schedule, pets, other preferences, budget notes, and off-limits items for this client now live under the Estate Manager tab (per-home, since they can differ by property).</div>` : `
     <div class="row" style="margin-top:12px;">
       <div><label class="small">Home access (hidden key, door code, alarm code, parking, etc.)</label><textarea id="prof_homeAccess_${client.id}" onchange="updateProfileField('${client.id}','homeAccess',this.value)">${p.homeAccess||''}</textarea></div>
-    </div>
+    </div>`}
     <div style="margin-top:12px;">
       <label class="small">Top 3 priorities to start with</label>
       ${[0,1,2].map(i=>`<input id="prof_priority_${i}_${client.id}" style="margin-top:4px;" placeholder="Priority ${i+1}" value="${priorities[i]||''}" onchange="updatePriority('${client.id}',${i},this.value)">`).join("")}
     </div>
+    ${estateHomes ? "" : `
     <div class="row" style="margin-top:12px;">
       <div><label class="small">Weekly schedule</label><textarea id="prof_weeklySchedule_${client.id}" onchange="updateProfileField('${client.id}','weeklySchedule',this.value)">${p.weeklySchedule||''}</textarea></div>
     </div>
@@ -10146,16 +10160,17 @@ function renderClientProfile(client){
     </div>
     <div class="row" style="margin-top:12px;">
       <div><label class="small">Other preferences (groceries, communication style, etc.)</label><textarea id="prof_specialPreferences_${client.id}" onchange="updateProfileField('${client.id}','specialPreferences',this.value)">${p.specialPreferences||''}</textarea></div>
-    </div>
+    </div>`}
     <div class="row" style="margin-top:12px;">
       <div><label class="small">Preferred communication (method & best times to reach them)</label><input id="prof_communicationPreference_${client.id}" value="${p.communicationPreference||''}" onchange="updateProfileField('${client.id}','communicationPreference',this.value)"></div>
     </div>
+    ${estateHomes ? "" : `
     <div class="row" style="margin-top:12px;">
       <div><label class="small">Budget / reimbursement notes</label><textarea id="prof_budgetNotes_${client.id}" onchange="updateProfileField('${client.id}','budgetNotes',this.value)">${p.budgetNotes||''}</textarea></div>
     </div>
     <div class="row" style="margin-top:12px;">
       <div><label class="small">Off-limits / things to avoid</label><textarea id="prof_offLimits_${client.id}" onchange="updateProfileField('${client.id}','offLimits',this.value)">${p.offLimits||''}</textarea></div>
-    </div>
+    </div>`}
   `;
 
   const businessBody = `
@@ -10332,7 +10347,7 @@ function renderClientProfile(client){
   const customizeBody = `
     <div class="small" style="margin-bottom:8px;">Uncheck anything that doesn't apply to this client — it disappears from the list below. Nothing is deleted, just hidden, and you can turn it back on anytime.</div>
     <div style="display:flex;flex-wrap:wrap;gap:8px 20px;">
-      ${PROFILE_SECTION_LIST.filter(([key])=>(key!=="home"||showHome)&&(key!=="business"||showBusiness)).map(([key,label])=>`
+      ${PROFILE_SECTION_LIST.filter(([key])=>(key!=="home"||showHome)&&(key!=="business"||showBusiness)&&(!estateHomes||(key!=="vendors"&&key!=="homeInspection"))).map(([key,label])=>`
         <label class="small" style="display:flex;align-items:center;gap:6px;"><input type="checkbox" ${hidden(key)?'':'checked'} onchange="toggleClientSectionVisibility('${client.id}','${key}')"> ${label}</label>
       `).join("")}
     </div>
@@ -10349,8 +10364,9 @@ function renderClientProfile(client){
       ${hidden("visit") ? "" : renderProfileSection("visit", "1. Client & Visit Details", visitBody)}
       ${!showHome||hidden("home") ? "" : renderProfileSection("home", "2. Home Onboarding", homeBody)}
       ${!showBusiness||hidden("business") ? "" : renderProfileSection("business", "3. Business Onboarding", businessBody)}
-      ${hidden("vendors") ? "" : renderProfileSection("vendors", "4. Vendors & Recurring Services", vendorsBody)}
-      ${hidden("homeInspection") ? "" : renderProfileSection("homeInspection", "5. Home Inspection Calendar", homeInspectionBody)}
+      ${hidden("vendors")||estateHomes ? "" : renderProfileSection("vendors", "4. Vendors & Recurring Services", vendorsBody)}
+      ${hidden("homeInspection")||estateHomes ? "" : renderProfileSection("homeInspection", "5. Home Inspection Calendar", homeInspectionBody)}
+      ${estateHomes ? `<div class="small" style="margin:-6px 0 10px;color:#8a7a72;">Vendors and the inspection calendar for this client now live under the Estate Manager tab.</div>` : ""}
       ${hidden("dates") ? "" : renderProfileSection("dates", "6. Birthdays & Special Dates", datesBody)}
       ${hidden("info") ? "" : renderProfileSection("info", "7. Important Info & Logins", infoBody)}
       ${hidden("notes") ? "" : renderProfileSection("notes", "8. Client Notes", notesBody)}
