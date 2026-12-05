@@ -201,3 +201,10 @@ When working with Kaylan: no restrictions beyond the rest of this file.
 - **Section switches:** `client.portalHidden = { key:true }` hides that portal section for everyone on that client (keys in `PORTAL_SECTIONS`). Missing = shown. The Service Agreement can't be hidden.
 - **Portal links:** `client.portalLinks = [{id, label, url}]` show as buttons in a "Your links" card at the top of the portal (section key `links`). Added on the Client Portal tab; a link with no url yet is kept but hidden from the client. `safePortalUrl` only allows http(s) web addresses. First use: Jacob's Estate Manager (url to come).
 - `validateLogin` (not wired in) only knows `portalCode`.
+
+## Goals tab: every team member's own private page (Dec 2026)
+
+- Every team member (including content creators) has a Goals tab that shows **only their own** goals: monthly, quarterly, annual and personal goals, plus wins, with year buttons. The admin login has a "Whose goals" picker: "My goals" (its own), or any team member's page, and can edit them. Ops Leads no longer see the Dev Director's goals.
+- Storage (`goalsStore(owner)` in index.html): admin → `settings/access.adminGoals/adminGoalYears`; Dev Director → `settings/access.devGoals/devGoalYears` (unchanged); everyone else → their own doc `settings/goals_<assistantId>` `{ goals, goalYears }`, fetched only when that page opens. `settings/**` is already allowed by firestore.rules, so no rules deploy was needed.
+- Privacy is enforced in the app, not by the database: like the rest of the app (see "Known remaining gap" under Security), any signed-in session could read these docs from the browser console. And settings/access, which holds the admin's and Dev Director's goals, loads in every browser.
+- The Claude connector (`functions/claudeConnector.js`) goal tools work for every connected team member (their own page only). **That part needs `firebase deploy --only functions` (Kaylan)** before it goes live. Until then, only the Dev Director has goal tools.
