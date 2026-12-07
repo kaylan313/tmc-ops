@@ -328,39 +328,58 @@ ${hidden}
       completed_at: t.completedAt || null,
     };
   }
-  // Goals: the Dev Director's Goals page (settings/access.devGoals for its
-  // own year, devGoalYears[year] for others) — same storage the app uses.
+  // Goals: each team member's own private Goals page — same storage the app
+  // uses. The Dev Director's stays in settings/access (devGoals for its own
+  // year, devGoalYears[year] for others); everyone else's is in their own
+  // document settings/goals_<assistantId> (goals / goalYears).
   function goalSectionLabel(s) {
     if (/^M\d+$/.test(s)) return MONTHS[Number(s.slice(1)) - 1] || s;
     if (/^Q[1-4]$/.test(s)) return s;
     return s === "year" ? "Annual goals" : s === "personal" ? "Personal goals" : s;
   }
   const GOAL_SECTIONS = [...MONTHS.map((_, i) => "M" + (i + 1)), "Q1", "Q2", "Q3", "Q4", "year", "personal"];
-  function requireGoalsAccess(ctx) {
-    if (!ctx.assistant.isDevDirector) throw new ToolError("You don't have a Goals page in TMC Ops.");
+  function goalsStore(ctx) {
+    if (!ctx.assistant || !ctx.assistant.id) throw new ToolError("You don't have a Goals page in TMC Ops.");
+    return ctx.assistant.isDevDirector
+      ? { docId: "access", mainKey: "devGoals", yearsKey: "devGoalYears", dev: true }
+      : { docId: "goals_" + ctx.assistant.id, mainKey: "goals", yearsKey: "goalYears", dev: false };
   }
-  function resolveGoalYear(settings, year) {
-    const main = settings.devGoals;
-    if (!main) throw new ToolError("Your goals haven't been set up yet — open the Goals tab in TMC Ops once, then try again.");
+  function emptyGoals(store, y) {
+    const zero = { website: 0, software: 0 };
+    return { year: y, targets: store.dev ? { Q1: { ...zero }, Q2: { ...zero }, Q3: { ...zero }, Q4: { ...zero } } : {}, items: [], wins: [] };
+  }
+  // A team member with nothing saved yet starts on this calendar year (same as the app).
+  function mainGoals(store, data) {
+    const main = data[store.mainKey];
+    if (main) return main;
+    if (store.dev) throw new ToolError("Your goals haven't been set up yet — open the Goals tab in TMC Ops once, then try again.");
+    return emptyGoals(store, new Date(now()).getFullYear());
+  }
+  function resolveGoalYear(store, data, year) {
+    const main = mainGoals(store, data);
     const y = year == null ? main.year : Number(year);
     if (!Number.isInteger(y) || y < 2000 || y > 2100) throw new ToolError("year must be a 4-digit year.");
     return { y, isMain: y === main.year };
   }
-  function goalsForYear(settings, y, isMain) {
-    if (isMain) return settings.devGoals;
-    return (settings.devGoalYears || {})[y] || { year: y, targets: { Q1: { website: 0, software: 0 }, Q2: { website: 0, software: 0 }, Q3: { website: 0, software: 0 }, Q4: { website: 0, software: 0 } }, items: [], wins: [] };
+  function goalsForYear(store, data, y, isMain) {
+    if (isMain) return mainGoals(store, data);
+    return (data[store.yearsKey] || {})[y] || emptyGoals(store, y);
+  }
+  async function loadGoalsDoc(db, store) {
+    const snap = await db.collection("settings").doc(store.docId).get();
+    return snap.exists ? snap.data() : {};
   }
   async function mutateGoals(db, ctx, year, fn) {
-    requireGoalsAccess(ctx);
-    const ref = db.collection("settings").doc("access");
+    const store = goalsStore(ctx);
+    const ref = db.collection("settings").doc(store.docId);
     return db.runTransaction(async (tx) => {
       const snap = await tx.get(ref);
-      const settings = snap.exists ? snap.data() : {};
-      const { y, isMain } = resolveGoalYear(settings, year);
-      const current = goalsForYear(settings, y, isMain);
+      const data = snap.exists ? snap.data() : {};
+      const { y, isMain } = resolveGoalYear(store, data, year);
+      const current = goalsForYear(store, data, y, isMain);
       const { goals, result } = fn({ ...current, items: [...(current.items || [])], wins: [...(current.wins || [])] });
-      if (isMain) tx.update(ref, { devGoals: goals });
-      else tx.update(ref, { devGoalYears: { ...(settings.devGoalYears || {}), [y]: goals } });
+      if (isMain) tx.set(ref, { [store.mainKey]: goals }, { merge: true });
+      else tx.set(ref, { [store.yearsKey]: { ...(data[store.yearsKey] || {}), [y]: goals } }, { merge: true });
       return { year: y, ...result };
     });
   }
@@ -548,11 +567,11 @@ ${hidden}
       inputSchema: { type: "object", properties: { year: { type: "integer", description: "Year (defaults to the main goals year)." } }, additionalProperties: false },
       annotations: { title: "List my goals", readOnlyHint: true },
       async run(db, ctx, a) {
-        requireGoalsAccess(ctx);
-        const settings = await loadSettings(db);
-        const { y, isMain } = resolveGoalYear(settings, a.year);
-        const g = goalsForYear(settings, y, isMain);
-        const years = [settings.devGoals.year, ...Object.keys(settings.devGoalYears || {}).map(Number)].filter((n, i, arr) => arr.indexOf(n) === i).sort();
+        const store = goalsStore(ctx);
+        const data = await loadGoalsDoc(db, store);
+        const { y, isMain } = resolveGoalYear(store, data, a.year);
+        const g = goalsForYear(store, data, y, isMain);
+        const years = [mainGoals(store, data).year, ...Object.keys(data[store.yearsKey] || {}).map(Number)].filter((n, i, arr) => arr.indexOf(n) === i).sort();
         return {
           year: y, years_with_goals: years,
           sections: GOAL_SECTIONS.map((s) => ({ section: s, label: goalSectionLabel(s), goals: (g.items || []).filter((i) => i.section === s).map((i) => ({ goal_id: i.id, text: i.text, done: !!i.done, done_at: i.doneAt || null })) }))
@@ -660,7 +679,7 @@ ${hidden}
       }
       case "ping": return reply({});
       case "tools/list":
-        return reply({ tools: TOOLS.filter((t) => ctx.assistant.isDevDirector || !/goal|win/.test(t.name)).map(({ name, description, inputSchema, annotations }) => ({ name, description, inputSchema, annotations })) });
+        return reply({ tools: TOOLS.map(({ name, description, inputSchema, annotations }) => ({ name, description, inputSchema, annotations })) });
       case "tools/call": {
         const name = msg.params && msg.params.name;
         const tool = TOOL_BY_NAME[name];

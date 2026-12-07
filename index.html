@@ -5592,7 +5592,10 @@ function tryVendorLogin(code){
   } else alert("Vendor code not recognized.");
 }
 function logout(){
-  state.role=null; state.currentAssistant=null; state.currentClientId=null; state.currentPortalUser=null; state.currentVendorId=null; state.view="login"; render();
+  state.role=null; state.currentAssistant=null; state.currentClientId=null; state.currentPortalUser=null; state.currentVendorId=null; state.view="login";
+  // Goals are private per person: drop any loaded goals so the next sign-in on this browser starts clean.
+  state.memberGoals={}; state.memberGoalsLoaded={}; state.goalsRefreshedAt={}; state.goalsOwner=null; state.goalsYear=null;
+  render();
 }
 
 // ---- 10. Rendering ----
@@ -5933,7 +5936,7 @@ function renderAppShell(){
   // treatment. Everyone else's Team/Content Creator list stays short enough
   // (5-7 items) that grouping it wouldn't add anything.
   const tabGroups = isContentCreator
-    ? [{ label:null, tabs:[["content","Content Calendar"],["tmcBrain","TMC Brain"],["techSupport","Tech Support"]] }]
+    ? [{ label:null, tabs:[["content","Content Calendar"],["tmcBrain","TMC Brain"],["goals","Goals"],["techSupport","Tech Support"]] }]
     : state.role==="admin"
     ? [
         { label:"Work", tabs:[["dashboard","Dashboard"],
@@ -5951,7 +5954,7 @@ function renderAppShell(){
       ]
     : [{ label:null, tabs:[["dashboard","Dashboard"],["tmcBrain","TMC Brain"],["clients","Clients"],["kanban","Task Board"],["calendar","Calendar"],["time","Time Tracking"],["vendors","Vendors"],["vendorTickets","Vendor Requests"],
        ["team","Team"],["onboarding","Onboarding"],
-       ...(isDevDirector() ? [["goals","Goals"]] : []), ["techSupport","Tech Support"]] }];
+       ["goals","Goals"], ["techSupport","Tech Support"]] }];
 
   app.innerHTML = `
     <div class="app-shell">
@@ -6012,7 +6015,7 @@ function renderMain(){
     case "touchpoints": return canSeeRenewalWork() ? renderTouchpointsTab() : "";
     case "cardPurchases": return canLogOutreach() ? renderCardPurchasesTab() : "";
     case "calendar": return (state.role==="admin" || state.role==="team") ? renderCalendarTab() : "";
-    case "goals": return (state.role==="admin" || isDevDirector() || canSeeRenewalWork()) ? renderGoalsTab() : "";
+    case "goals": return (state.role==="admin" || state.role==="team") ? renderGoalsTab() : "";
     case "scorecard": return state.role==="admin" ? renderScorecardTab() : "";
     case "onboarding": return renderOnboarding();
     case "team": return state.role==="admin" ? renderTeamAdmin() : renderTeamDirectory();
@@ -12314,7 +12317,7 @@ function viewClientMembership(clientId){
   state.crmSubTab = "membership";
   render();
 }
-// ---- Goals tab (Director of Development + admin) ----
+// ---- Goals tab (every team member's own private page + admin) ----
 // Stored in settings/access as devGoals (same place team-side writes like
 // the content calendar already go — no new collection/rules). Build counts
 // aren't typed in: they're counted from add-ons marked Completed, by
@@ -12351,117 +12354,138 @@ function defaultDevGoals(){
   };
 }
 function devGoals(){ return state.settings.devGoals || defaultDevGoals(); }
-function saveDevGoals(goals){
-  state.settings.devGoals = goals;
-  upsert("settings","access", { devGoals: goals });
-  render();
+// Everyone has their own private Goals page (Hannah 2026-12-04): a team
+// member only ever sees and edits their own; the admin login sees its own
+// ("My goals") and can open anyone's from the picker at the top.
+// Whose goals are on screen: "admin" or an assistant id.
+function goalsOwner(){
+  if(state.role==="admin") return state.goalsOwner || "admin";
+  return (state.currentAssistant && state.currentAssistant.id) || "";
 }
-// Admin's own goals: same Monthly / Quarterly / Annual / Personal layout
-// and wins log, minus the build-count targets (those are the dev
-// division's). Stored as settings/access.adminGoals, alongside devGoals.
-// Admin switches between "My goals" and the Dev Director's with the
-// toggle at the top of the tab; the Dev Director only ever sees theirs.
-function defaultAdminGoals(){ return { year: devGoals().year, targets:{}, items:[], wins:[] }; }
-function adminGoals(){ return state.settings.adminGoals || defaultAdminGoals(); }
-function goalsOwner(){ return state.role==="admin" && state.goalsOwner!=="dev" ? "admin" : "dev"; }
-function setGoalsOwner(owner){ state.goalsOwner = owner; state.devGoalEditingId = null; state.devWinDraft = ""; render(); }
-// Years: each owner's original goal set (devGoals / adminGoals) stays
-// exactly where it is, for its own .year. Every other year lives in a
-// map keyed by year (devGoalYears / adminGoalYears), so adding years never
-// moves or rewrites the existing data.
-function mainGoalsFor(owner){ return owner==="admin" ? adminGoals() : devGoals(); }
-function goalYearsKey(owner){ return owner==="admin" ? "adminGoalYears" : "devGoalYears"; }
+function setGoalsOwner(owner){ state.goalsOwner = owner; state.goalsYear = null; state.devGoalEditingId = null; state.devWinDraft = ""; render(); }
+function goalsOwnerAssistant(owner){ return (state.settings.assistants||[]).find(a=>a.id===owner) || null; }
+// Where each owner's goals are stored. Admin's and the Dev Director's stay
+// exactly where they always were in settings/access (the Claude connector
+// reads devGoals). Everyone else gets their own document,
+// settings/goals_<assistantId> { goals, goalYears }, which is only fetched
+// when that person's Goals page is opened — so nobody else's browser
+// loads it. (settings/** is already allowed by firestore.rules, so no
+// rules deploy is needed.)
+function goalsStore(owner){
+  if(owner==="admin") return { docId:"access", mainKey:"adminGoals", yearsKey:"adminGoalYears", shared:true };
+  const a = goalsOwnerAssistant(owner), me = state.role==="team" && state.currentAssistant;
+  if((a && a.isDevDirector) || (me && me.id===owner && me.isDevDirector)) return { docId:"access", mainKey:"devGoals", yearsKey:"devGoalYears", shared:true };
+  return { docId:"goals_"+owner, mainKey:"goals", yearsKey:"goalYears", shared:false };
+}
+function goalsData(owner){
+  return goalsStore(owner).shared ? state.settings : ((state.memberGoals||{})[owner] || {});
+}
+function setGoalsData(owner, patch){
+  if(goalsStore(owner).shared) state.settings = { ...state.settings, ...patch };
+  else state.memberGoals = { ...(state.memberGoals||{}), [owner]: { ...goalsData(owner), ...patch } };
+}
+function goalsLoaded(owner){ return goalsStore(owner).shared || !db || !!(state.memberGoalsLoaded||{})[owner]; }
+function defaultGoalsFor(owner, data){
+  const store = goalsStore(owner);
+  if(store.mainKey==="devGoals") return defaultDevGoals();
+  if(store.mainKey==="adminGoals") return { year: ((data||state.settings).devGoals||defaultDevGoals()).year, targets:{}, items:[], wins:[] };
+  return { year: new Date().getFullYear(), targets:{}, items:[], wins:[] };
+}
+function adminGoals(){ return state.settings.adminGoals || defaultGoalsFor("admin"); }
+// Years: each owner's original goal set stays exactly where it is, for its
+// own .year. Every other year lives in a map keyed by year (yearsKey), so
+// adding years never moves or rewrites the existing data.
+function mainGoalsFor(owner){ return goalsData(owner)[goalsStore(owner).mainKey] || defaultGoalsFor(owner); }
 function selectedGoalsYear(){ return state.goalsYear || mainGoalsFor(goalsOwner()).year; }
 function emptyGoalsForYear(owner, year){
   const zero = { website:0, software:0 };
-  return { year, targets: owner==="admin" ? {} : { Q1:{...zero}, Q2:{...zero}, Q3:{...zero}, Q4:{...zero} }, items:[], wins:[] };
+  return { year, targets: goalsStore(owner).mainKey==="devGoals" ? { Q1:{...zero}, Q2:{...zero}, Q3:{...zero}, Q4:{...zero} } : {}, items:[], wins:[] };
 }
 function activeGoals(){
   const owner = goalsOwner(), main = mainGoalsFor(owner), year = selectedGoalsYear();
   if(year===main.year) return main;
-  return (state.settings[goalYearsKey(owner)]||{})[year] || emptyGoalsForYear(owner, year);
+  return (goalsData(owner)[goalsStore(owner).yearsKey]||{})[year] || emptyGoalsForYear(owner, year);
 }
+function goalsPatch(owner, data, goals){
+  const { mainKey, yearsKey } = goalsStore(owner);
+  const main = data[mainKey] || defaultGoalsFor(owner, data);
+  return goals.year===main.year ? { [mainKey]: goals } : { [yearsKey]: { ...(data[yearsKey]||{}), [goals.year]: goals } };
+}
+// Only used with no database (preview / offline demo).
 function saveActiveGoals(goals){
-  const owner = goalsOwner();
-  if(goals.year===mainGoalsFor(owner).year){
-    if(owner!=="admin") return saveDevGoals(goals);
-    state.settings.adminGoals = goals;
-    upsert("settings","access", { adminGoals: goals });
-    return render();
-  }
-  const key = goalYearsKey(owner);
-  state.settings[key] = { ...(state.settings[key]||{}), [goals.year]: goals };
-  upsert("settings","access", { [key]: state.settings[key] });
+  const owner = goalsOwner(), patch = goalsPatch(owner, goalsData(owner), goals);
+  setGoalsData(owner, patch);
+  upsert("settings", goalsStore(owner).docId, patch);
   render();
 }
-// Every goal edit goes through here: fn(goals) -> new goals. settings/access
-// is only loaded once at boot, and goals can also change from outside this
-// browser (the Claude connector, another device) — so instead of writing
-// this browser's possibly-stale copy, re-read the latest goals inside a
-// Firestore transaction and apply the same edit to them. The edit shows
-// instantly (applied to the local copy first) and the screen then catches
-// up with anything that changed elsewhere.
-// Admin can edit either goal set; a team member can only edit if they're
-// the Dev Director whose goals these are — goalsOwner() always resolves to
-// "dev" for any non-admin viewer, so without this, Tori/Heidi reaching this
-// tab via canSeeRenewalWork() could edit Hannah's goals too, which isn't
-// what giving them visibility into Goals was for.
-function canEditGoals(){ return state.role==="admin" || isDevDirector(); }
+// Admin can edit anyone's goals; a team member only their own (goalsOwner()
+// is always their own id, so this is just "signed in as someone").
+function canEditGoals(){ return state.role==="admin" || (state.role==="team" && !!goalsOwner()); }
+// Every goal edit goes through here: fn(goals) -> new goals. Goals can
+// change from outside this browser (the Claude connector, another device),
+// so instead of writing this browser's possibly-stale copy, re-read the
+// latest inside a Firestore transaction and apply the same edit to it. The
+// edit shows instantly (applied to the local copy first) and the screen
+// then catches up with anything that changed elsewhere.
 function mutateActiveGoals(fn){
   if(!canEditGoals()) return;
-  const owner = goalsOwner(), year = selectedGoalsYear();
-  const mainKey = owner==="admin" ? "adminGoals" : "devGoals", yearsKey = goalYearsKey(owner);
+  const owner = goalsOwner(), store = goalsStore(owner), year = selectedGoalsYear();
   const local = fn(activeGoals());
   if(!db) return saveActiveGoals(local);
-  state.settings = goalsAppliedTo(state.settings, mainKey, yearsKey, local);
+  setGoalsData(owner, goalsPatch(owner, goalsData(owner), local));
   render();
-  const ref = col("settings").doc("access");
+  const ref = col("settings").doc(store.docId);
   db.runTransaction(async tx=>{
     const snap = await tx.get(ref);
     const data = snap.exists ? snap.data() : {};
-    const main = data[mainKey] || (owner==="admin" ? { year: (data.devGoals||defaultDevGoals()).year, targets:{}, items:[], wins:[] } : defaultDevGoals());
-    const fresh = year===main.year ? main : ((data[yearsKey]||{})[year] || emptyGoalsForYear(owner, year));
+    const main = data[store.mainKey] || defaultGoalsFor(owner, data);
+    const fresh = year===main.year ? main : ((data[store.yearsKey]||{})[year] || emptyGoalsForYear(owner, year));
     const next = fn({ ...fresh, items:[...(fresh.items||[])], wins:[...(fresh.wins||[])] });
-    const patch = next.year===main.year ? { [mainKey]: next } : { [yearsKey]: { ...(data[yearsKey]||{}), [next.year]: next } };
+    const patch = goalsPatch(owner, data, next);
     tx.set(ref, patch, { merge:true });
     return { ...data, ...patch };
   }).then(latest=>{
-    // Adopt the latest goals for both owners, so anything added elsewhere shows up too.
-    ["devGoals","devGoalYears","adminGoals","adminGoalYears"].forEach(k=>{ if(latest[k]!==undefined) state.settings[k] = latest[k]; });
+    const adopt = {};
+    [store.mainKey, store.yearsKey].forEach(k=>{ if(latest[k]!==undefined) adopt[k] = latest[k]; });
+    setGoalsData(owner, adopt);
     render();
   }).catch(err=>{
     console.warn("Goal save failed:", err);
     alert("This goal change didn't save — " + err.message + "\n\nCheck your connection and try again. If it keeps happening, tell Kaylan.");
   });
 }
-// Called while the Goals tab renders: pull the latest goals (at most every
-// 30s) so changes made elsewhere — e.g. by the Claude connector — appear
-// without a reload.
+// Called while the Goals tab renders: pull the latest goals for whoever is
+// on screen (at most every 30s each) so changes made elsewhere — e.g. by
+// the Claude connector — appear without a reload. A team member's own
+// document is first fetched here.
 function refreshGoalsFromServerIfStale(){
-  if(!db || state.goalsRefreshing || (state.goalsRefreshedAt && Date.now()-state.goalsRefreshedAt < 30000)) return;
-  state.goalsRefreshing = true;
-  col("settings").doc("access").get().then(snap=>{
+  const owner = goalsOwner();
+  if(!db || !owner) return;
+  state.goalsRefreshedAt = state.goalsRefreshedAt || {};
+  state.goalsRefreshing = state.goalsRefreshing || {};
+  if(state.goalsRefreshing[owner] || (state.goalsRefreshedAt[owner] && Date.now()-state.goalsRefreshedAt[owner] < 30000)) return;
+  state.goalsRefreshing[owner] = true;
+  const store = goalsStore(owner);
+  col("settings").doc(store.docId).get().then(snap=>{
     const data = snap.exists ? snap.data() : {};
-    let changed = false;
-    ["devGoals","devGoalYears","adminGoals","adminGoalYears"].forEach(k=>{
-      if(data[k]!==undefined && JSON.stringify(data[k])!==JSON.stringify(state.settings[k])){ state.settings[k] = data[k]; changed = true; }
+    const current = goalsData(owner), patch = {};
+    [store.mainKey, store.yearsKey].forEach(k=>{
+      if(data[k]!==undefined && JSON.stringify(data[k])!==JSON.stringify(current[k])) patch[k] = data[k];
     });
-    if(changed && state.activeTab==="goals" && !state.devGoalEditingId) render();
+    const firstLoad = !goalsLoaded(owner);
+    state.memberGoalsLoaded = { ...(state.memberGoalsLoaded||{}), [owner]: true };
+    if(Object.keys(patch).length) setGoalsData(owner, patch);
+    if((firstLoad || Object.keys(patch).length) && state.activeTab==="goals" && goalsOwner()===owner && !state.devGoalEditingId) render();
   }).catch(err=>console.warn("Couldn't refresh goals:", err)).finally(()=>{
-    state.goalsRefreshing = false; state.goalsRefreshedAt = Date.now();
+    state.goalsRefreshing[owner] = false; state.goalsRefreshedAt[owner] = Date.now();
   });
-}
-function goalsAppliedTo(settings, mainKey, yearsKey, goals){
-  const main = settings[mainKey] || (mainKey==="adminGoals" ? adminGoals() : devGoals());
-  if(goals.year===main.year) return { ...settings, [mainKey]: goals };
-  return { ...settings, [yearsKey]: { ...(settings[yearsKey]||{}), [goals.year]: goals } };
 }
 // Buttons run from the earliest year with goals (or this calendar year)
 // through the latest; "+" adds the next year (saved once a goal is added).
 function goalYearOptions(){
   const owner = goalsOwner();
   const years = [mainGoalsFor(owner).year, new Date().getFullYear(), selectedGoalsYear(),
-    ...Object.keys(state.settings[goalYearsKey(owner)]||{}).map(Number), ...(state.goalsExtraYears||[])].filter(Number.isFinite);
+    ...Object.keys(goalsData(owner)[goalsStore(owner).yearsKey]||{}).map(Number), ...(state.goalsExtraYears||[])].filter(Number.isFinite);
   const lo = Math.min(...years), hi = Math.max(...years);
   const out = [];
   for(let y=lo; y<=hi && out.length<20; y++) out.push(y);
@@ -12485,9 +12509,8 @@ function addDevGoalItem(section){
 // shown inside its quarter's card), "year", "personal".
 const DEV_GOAL_MONTHS = ["January","February","March","April","May","June","July","August","September","October","November","December"];
 function devGoalSectionOptions(){
-  // Same order as the page: months, quarters, annual, personal.
+  // Same order as the page: quarters, annual, personal.
   return [
-    ...DEV_GOAL_MONTHS.map((name,i)=>["M"+(i+1), name]),
     ...[1,2,3,4].map(q=>["Q"+q, DEV_GOALS_SECTIONS[q-1][1]]),
     ["year","Annual goals"], ["personal","Personal goals"]
   ];
@@ -12536,17 +12559,27 @@ function renderGoalsTab(){
   const now = new Date();
   const inYear = now >= yStart && now < yEnd;
   const isAdmin = state.role==="admin";
-  const mine = goalsOwner()==="admin";
+  const owner = goalsOwner();
+  const ownerPerson = goalsOwnerAssistant(owner);
+  const mine = !isAdmin || owner==="admin";
+  const isDirectorPage = goalsStore(owner).mainKey==="devGoals";
+  const ownerName = ownerPerson ? ownerPerson.name : "";
   const canEdit = canEditGoals();
-  const directorName = (state.settings.assistants.find(a=>a.isDevDirector)||{}).name || "Dev Director";
-  const items = section => g.items.filter(i=>i.section===section);
+  if(!owner) return `<h2>Goals</h2><div class="small">Sign in as yourself to see your goals.</div>`;
+  // Admin's picker: their own goals plus every current team member's.
+  const people = (state.settings.assistants||[]).filter(a=>a.active!==false || a.id===owner)
+    .slice().sort((x,y)=>(x.name||"").localeCompare(y.name||""));
+  // Monthly section removed (Hannah 2026-12-04): goals already saved under a
+  // month (M1–M12) show in that month's quarter card, so nothing disappears.
+  const monthQuarter = sec => /^M\d+$/.test(sec) ? "Q"+Math.ceil(+sec.slice(1)/3) : sec;
+  const items = section => g.items.filter(i=>monthQuarter(i.section)===section);
   const addLabel = section => /^M\d+$/.test(section) ? `+ Add goal for ${DEV_GOAL_MONTHS[+section.slice(1)-1]}` : "+ Add goal";
   const checklist = section => `
     ${items(section).map(i=> canEdit && state.devGoalEditingId===i.id ? `
       <div class="checklist-item" style="flex-wrap:wrap;gap:6px;">
         <input id="dg_text_${i.id}" value="${escHtml(i.text)}" style="flex:2;min-width:200px;" onkeydown="if(event.key==='Enter')saveDevGoalEdit('${i.id}');if(event.key==='Escape')cancelDevGoalEdit();">
         <select id="dg_section_${i.id}" style="flex:1;min-width:170px;" title="Move to">
-          ${devGoalSectionOptions().map(([v,l])=>`<option value="${v}" ${i.section===v?'selected':''}>Move to: ${l}</option>`).join("")}
+          ${(/^M\d+$/.test(i.section) ? [[i.section, DEV_GOAL_MONTHS[+i.section.slice(1)-1]], ...devGoalSectionOptions()] : devGoalSectionOptions()).map(([v,l])=>`<option value="${v}" ${i.section===v?'selected':''}>Move to: ${l}</option>`).join("")}
         </select>
         <button onclick="saveDevGoalEdit('${i.id}')">Save</button>
         <button class="secondary" onclick="cancelDevGoalEdit()">Cancel</button>
@@ -12561,30 +12594,25 @@ function renderGoalsTab(){
     ${canEdit ? `<button class="secondary" style="margin-top:6px;padding:4px 10px;" onclick="addDevGoalItem('${section}')">${addLabel(section)}</button>` : ""}`;
   return `
     <div class="goals-switch-row">
-      ${isAdmin ? `<div class="goals-owner-switch" role="tablist" aria-label="Whose goals">
-        <button class="${mine?'':'secondary'}" role="tab" aria-selected="${mine}" onclick="setGoalsOwner('admin')">My goals</button>
-        <button class="${mine?'secondary':''}" role="tab" aria-selected="${!mine}" onclick="setGoalsOwner('dev')">${escHtml(directorName)}'s goals</button>
+      ${isAdmin ? `<div class="goals-owner-switch">
+        <label class="small" for="goals_owner_pick" style="align-self:center;">Whose goals</label>
+        <select id="goals_owner_pick" style="min-width:200px;" onchange="setGoalsOwner(this.value)">
+          <option value="admin" ${owner==="admin"?'selected':''}>My goals</option>
+          ${people.map(a=>`<option value="${escHtml(a.id)}" ${owner===a.id?'selected':''}>${escHtml(a.name||"Unnamed")}${a.active===false?' (former)':''}</option>`).join("")}
+        </select>
       </div>` : ""}
       <div class="goals-owner-switch" role="tablist" aria-label="Year">
         ${goalYearOptions().map(y=>`<button class="${y===year?'':'secondary'}" role="tab" aria-selected="${y===year}" onclick="setGoalsYear(${y})">${y}</button>`).join("")}
         <button class="secondary" title="Add next year" aria-label="Add next year" onclick="addGoalsYear()">+</button>
       </div>
     </div>
-    <h2>${mine ? `My ${year} Goals` : `${year} Goals`}</h2>
-    ${mine
-      ? `<div class="small" style="margin-bottom:14px;">Your own goals for ${year}. Only the admin login shows this view.</div>`
-      : `<div class="small" style="margin-bottom:14px;">Director of Software Development &amp; Web Design${isAdmin ? ` · ${escHtml(directorName)}` : ''}.${inYear ? '' : ` These goals start January ${year}.`}</div>`}
-    <h3 class="goals-section-title">Monthly goals</h3>
-    <div class="goals-month-grid">
-      ${DEV_GOAL_MONTHS.map((name,m)=>{
-        const isThisMonth = now.getFullYear()===year && now.getMonth()===m;
-        return `
-        <div class="card goals-month-card" style="${isThisMonth?'border:2px solid var(--rose);':''}">
-          <div class="flex-between"><h4 style="margin:0;">${name}</h4>${isThisMonth?'<span class="badge">This month</span>':''}</div>
-          ${checklist("M"+(m+1))}
-        </div>`;
-      }).join("")}
-    </div>
+    <h2>${mine ? `My ${year} Goals` : `${escHtml(ownerName)}'s ${year} Goals`}</h2>
+    <div class="small" style="margin-bottom:14px;">${
+      owner==="admin" ? `Your own goals for ${year}. Only the admin login shows this view.`
+      : isDirectorPage ? `Director of Software Development &amp; Web Design${isAdmin ? ` · ${escHtml(ownerName)}` : ''}. Only you and Kaylan can see this page.${inYear ? '' : ` These goals start January ${year}.`}`
+      : isAdmin ? `Private to ${escHtml(ownerName)} — only they and the admin login can see this page.`
+      : `Private to you — only you and Kaylan can see this page.`}</div>
+    ${goalsLoaded(owner) ? "" : `<div class="small" style="margin-bottom:10px;">Loading goals…</div>`}
     <h3 class="goals-section-title">Quarterly goals</h3>
     ${["Q1","Q2","Q3","Q4"].map((q,qi)=>{
       const qStart = new Date(year, qi*3, 1), qEnd = new Date(year, qi*3+3, 1);
@@ -12601,7 +12629,7 @@ function renderGoalsTab(){
     <div class="card">${checklist("personal")}</div>
     <div class="card">
       <h3>Wins log</h3>
-      <div class="small" style="margin-bottom:6px;">${mine ? "Big and small wins for the business — a running record to look back on at the end of the year." : "Builds completed, clients brought in, hires made, positive client feedback — a running record to bring to the annual recap."}</div>
+      <div class="small" style="margin-bottom:6px;">${!isDirectorPage ? "Big and small wins — a running record to look back on at the end of the year." : "Builds completed, clients brought in, hires made, positive client feedback — a running record to bring to the annual recap."}</div>
       ${canEdit ? `
       <div style="display:flex;gap:6px;">
         <input id="dev_win_draft" value="${escHtml(state.devWinDraft||'')}" oninput="state.devWinDraft=this.value" placeholder="e.g. Client loved the new booking page">
