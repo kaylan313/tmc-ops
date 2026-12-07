@@ -2451,20 +2451,24 @@ function clientReportHtml(report){
 // computer. The itemized task breakdown lives in the linked report itself,
 // so this message doesn't repeat it.
 // Signed with an assistant's first name (Kaylan, Nov 2026) — KEEP IN SYNC
-// with coverNoteSignoff in functions/weeklyReports.js. The automatic Friday
-// email signs as the client's main assistant (it sends from their Gmail,
-// untouched by the fix below). A manual "Copy message" (end-of-period
-// reports especially — Heidi sends those, not the client's assigned
-// assistant) signs as whoever's actually logged in and sending it, since
-// that's who the client is really hearing from — falling back to the
-// client's main assistant only for a shared Admin login with nobody
-// individually signed in. No name at all = "The Modern Concierge Team".
+// with coverNoteSignoff in functions/weeklyReports.js. Per Kaylan directly
+// (Dec 2026): end-of-period reports are always Heidi's to send (she's the
+// Docs & Billing Lead), so those always sign as her regardless of who's
+// logged in — not "whoever happens to be copying it." Weekly reports stay
+// tied to the client's assigned assistant: the automatic Friday send
+// already does this (it sends from their own Gmail, untouched here), and
+// a manual "Copy message" for a weekly report now matches that same
+// default instead of signing as whoever's logged in. No name at all =
+// "The Modern Concierge Team".
 function coverNoteSignoff(signerName){
   const first = String(signerName||"").trim().split(/\s+/)[0];
   return first ? first + "\nThe Modern Concierge" : "The Modern Concierge Team";
 }
-function coverNoteSignerName(client){
-  if(state.role==="team" && state.currentAssistant) return state.currentAssistant.name;
+function coverNoteSignerName(client, isPeriod){
+  if(isPeriod){
+    const docsLead = (state.settings.assistants||[]).find(a=>a.isDocsLead && a.active!==false);
+    if(docsLead) return docsLead.name;
+  }
   const ids = (client && client.assistantIds) || [];
   const a = (state.settings.assistants||[]).find(x=>x.id===ids[0]);
   return a ? a.name : "";
@@ -2489,7 +2493,7 @@ function clientReportCoverNote(report, reportUrl){
     + " You have used " + formatHoursMinutes(report.hoursUsed)
     + " and have " + formatHoursMinutes(report.hoursRemaining) + " left" + (endDate ? " in your period ending on " + endDate : "") + "." + overageLine + receiptsLine + "\n\n"
     + "Please let me know if you have any questions regarding this report.\n\n"
-    + coverNoteSignoff(coverNoteSignerName(report.client));
+    + coverNoteSignoff(coverNoteSignerName(report.client, isPeriod));
 }
 async function copyReportCoverNote(clientId, kind, btnEl){
   const client = state.clients.find(c=>c.id===clientId);
