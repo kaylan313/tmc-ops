@@ -5959,7 +5959,7 @@ function renderAppShell(){
     : canSeeRenewalWork()
     ? [
         { label:"Work", tabs:[["dashboard","Dashboard"],["tmcBrain","TMC Brain"],["clients","Clients"],["kanban","Task Board"],["calendar","Calendar"],["time","Time Tracking"],["vendors","Vendors"],["vendorTickets","Vendor Requests"],["touchpoints","Touchpoints"],["renewalsBoard","Renewals Board"]] },
-        { label:"Money", tabs:[["payroll","Payroll"],["reports","Reports"],["renewals","Renewals"],...(canLogOutreach() ? [["cardPurchases","Card Purchases"]] : [])] },
+        { label:"Money", tabs:[["payroll","Payroll"],["reports","Reports"],["renewals","Renewals"],["cardPurchases","Card Purchases"]] },
         { label:"Team", tabs:[["orgchart","Org Chart"],["goals","Goals"],["team","Team"],["onboarding","Onboarding"],["techSupport","Tech Support"]] }
       ]
     : [{ label:null, tabs:[["dashboard","Dashboard"],["tmcBrain","TMC Brain"],["clients","Clients"],["kanban","Task Board"],["calendar","Calendar"],["time","Time Tracking"],["vendors","Vendors"],["vendorTickets","Vendor Requests"],
@@ -6023,7 +6023,7 @@ function renderMain(){
     case "vendors": return renderVendorsTab();
     case "vendorTickets": return renderVendorTicketsTab();
     case "touchpoints": return canSeeRenewalWork() ? renderTouchpointsTab() : "";
-    case "cardPurchases": return canLogOutreach() ? renderCardPurchasesTab() : "";
+    case "cardPurchases": return canSeeRenewalWork() ? renderCardPurchasesTab() : "";
     case "calendar": return (state.role==="admin" || state.role==="team") ? renderCalendarTab() : "";
     case "goals": return (state.role==="admin" || state.role==="team") ? renderGoalsTab() : "";
     case "scorecard": return state.role==="admin" ? renderScorecardTab() : "";
@@ -11850,10 +11850,14 @@ function clearTimeFilterTask(){
   render();
 }
 function renderTimeTracking(){
-  const mineAll = state.currentAssistant ? state.timeEntries.filter(t=>t.assistantId===state.currentAssistant.id) : state.timeEntries;
+  // Tori/Heidi get the same full, company-wide view admin has — payroll
+  // and oversight both need everyone's hours, not just their own personal
+  // entries. Everyone else on the team still only sees their own.
+  const canSeeAll = state.role==="admin" || canSeeRenewalWork();
+  const mineAll = (state.currentAssistant && !canSeeAll) ? state.timeEntries.filter(t=>t.assistantId===state.currentAssistant.id) : state.timeEntries;
   const active = state.currentAssistant && activeEntryFor(state.currentAssistant.id);
   const period = timeFilterPeriod();
-  const assistantFilterId = state.role==="admin" ? state.timeFilter.assistantId : "all";
+  const assistantFilterId = canSeeAll ? state.timeFilter.assistantId : "all";
   const taskFilterId = state.timeFilter.taskId;
   const taskFilterTask = taskFilterId ? state.tasks.find(t=>t.id===taskFilterId) : null;
   // Picking a task is a more specific ask than the date/assistant filters —
@@ -11868,7 +11872,7 @@ function renderTimeTracking(){
   const totalHrs = filtered.reduce((s,e)=>s+entryDurationHours(e),0);
   const manualCount = filtered.filter(e=>e.clockOutManual).length;
 
-  const assistantSummary = state.role==="admin" ? state.settings.assistants
+  const assistantSummary = canSeeAll ? state.settings.assistants
     .filter(a=>assistantFilterId==="all" || a.id===assistantFilterId)
     .map(a=>{
       const own = state.timeEntries.filter(e=>e.assistantId===a.id);
@@ -11951,7 +11955,7 @@ function renderTimeTracking(){
       <div class="card">
         <button class="secondary" onclick="openManualTimeEntry()">Log time manually for someone</button>
       </div>` : ""}
-    ${state.role==="admin" && !taskFilterId ? `
+    ${canSeeAll && !taskFilterId ? `
     <div class="card">
       <h3>Hours by assistant</h3>
       <div class="small" style="margin-bottom:8px;">${timeFilterLabel(period)} — "Admin hours" is time clocked to Internal / Modern Co. work. "Manual" counts clock-outs where a time was typed in instead of captured live. "Drive time" is already counted in the total hours.</div>
@@ -11977,7 +11981,7 @@ function renderTimeTracking(){
           <input style="width:200px;" list="timeFilterTaskList" placeholder="Compact view for one task — search # or title..." value="${taskFilterTask ? '#'+(taskFilterTask.taskNumber||'?')+' — '+taskFilterTask.title : ''}" onchange="setTimeFilterTask(this.value)">
           <datalist id="timeFilterTaskList">${taskSearchOptions(state.tasks)}</datalist>
           ${taskFilterId ? `<button class="secondary" onclick="clearTimeFilterTask()">✕ Clear task</button>` : `
-          ${state.role==="admin" ? `
+          ${canSeeAll ? `
           <select style="width:auto;" onchange="setTimeFilterAssistant(this.value)">
             <option value="all" ${assistantFilterId==='all'?'selected':''}>All assistants</option>
             ${state.settings.assistants.map(a=>`<option value="${a.id}" ${assistantFilterId===a.id?'selected':''}>${a.name}${a.active===false?' (former)':''}</option>`).join("")}
@@ -12010,8 +12014,8 @@ function renderTimeTracking(){
         const isAdminWork = e.clientId===INTERNAL_CLIENT_ID;
         const clientLabel = isAdminWork ? "Internal / Modern Co." : (state.clients.find(c=>c.id===e.clientId)?.name || (e.clientId ? "Unknown client" : ""));
         return `<div class="list-item">
-          <div>${isAdminWork ? '<span class="badge">Admin</span>' : ''}${e.clockOutManual ? '<span class="badge" style="background:var(--warn);">Manual</span>' : ''}${e.flagged && !(state.role!=='admin' && isAutoDriveFlag(e.flagNote) && e.driveMiles!=null) ? '<span class="badge" style="background:var(--danger);">Flagged</span>' : ''}${driveBadge(e)}${task?task.title:'(deleted task)'}${clientLabel ? ` <span class="small">· ${clientLabel}</span>` : ''}${state.role==='admin'?` <span class="small">· ${assistantName(e.assistantId)}</span>`:''} <span class="small">${new Date(e.clockIn).toLocaleString()}</span>${e.note ? `<div class="small">"${e.note}"</div>` : ""}${e.flagNote ? (state.role!=='admin' && isAutoDriveFlag(e.flagNote) && e.driveMiles!=null ? `<div class="small">🚗 Miles saved. Kaylan will double-check them.</div>` : `<div class="small" style="color:var(--danger);">Flagged: "${e.flagNote}"</div>`) : ""}</div>
-          <div style="display:flex;align-items:center;gap:8px;">${e.clockOut ? entryDurationHours(e).toFixed(2)+" hrs" : `<button onclick="doClockOut('${e.id}')">Clock out</button>`}${(state.role==='admin' || e.assistantId===state.currentAssistant?.id) ? `<button class="secondary" style="padding:2px 8px;" title="Edit this time entry" onclick="openTimeEntryEditor('${e.id}')">Edit</button>` : ""}${state.role==='admin' ? `<button class="secondary" style="padding:2px 8px;${e.flagged?'color:var(--danger);':''}" title="${e.flagged ? 'Unflag' : 'Flag for review'}" onclick="toggleFlagTimeEntry('${e.id}')">${e.flagged ? '⚑' : '⚐'}</button>` : ""}<button class="secondary" style="padding:2px 8px;" title="Delete this time entry" onclick="deleteTimeEntry('${e.id}')">✕</button></div>
+          <div>${isAdminWork ? '<span class="badge">Admin</span>' : ''}${e.clockOutManual ? '<span class="badge" style="background:var(--warn);">Manual</span>' : ''}${e.flagged && !(!canSeeAll && isAutoDriveFlag(e.flagNote) && e.driveMiles!=null) ? '<span class="badge" style="background:var(--danger);">Flagged</span>' : ''}${driveBadge(e)}${task?task.title:'(deleted task)'}${clientLabel ? ` <span class="small">· ${clientLabel}</span>` : ''}${canSeeAll?` <span class="small">· ${assistantName(e.assistantId)}</span>`:''} <span class="small">${new Date(e.clockIn).toLocaleString()}</span>${e.note ? `<div class="small">"${e.note}"</div>` : ""}${e.flagNote ? (!canSeeAll && isAutoDriveFlag(e.flagNote) && e.driveMiles!=null ? `<div class="small">🚗 Miles saved. Kaylan will double-check them.</div>` : `<div class="small" style="color:var(--danger);">Flagged: "${e.flagNote}"</div>`) : ""}</div>
+          <div style="display:flex;align-items:center;gap:8px;">${e.clockOut ? entryDurationHours(e).toFixed(2)+" hrs" : `<button onclick="doClockOut('${e.id}')">Clock out</button>`}${(canSeeAll || e.assistantId===state.currentAssistant?.id) ? `<button class="secondary" style="padding:2px 8px;" title="Edit this time entry" onclick="openTimeEntryEditor('${e.id}')">Edit</button>` : ""}${canSeeAll ? `<button class="secondary" style="padding:2px 8px;${e.flagged?'color:var(--danger);':''}" title="${e.flagged ? 'Unflag' : 'Flag for review'}" onclick="toggleFlagTimeEntry('${e.id}')">${e.flagged ? '⚑' : '⚐'}</button>` : ""}<button class="secondary" style="padding:2px 8px;" title="Delete this time entry" onclick="deleteTimeEntry('${e.id}')">✕</button></div>
         </div>`;
       }).join("") || `<div class="small">No entries in this range.</div>`}
     </div>
