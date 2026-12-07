@@ -2452,18 +2452,21 @@ function clientReportHtml(report){
 // so this message doesn't repeat it.
 // Signed with an assistant's first name (Kaylan, Nov 2026) — KEEP IN SYNC
 // with coverNoteSignoff in functions/weeklyReports.js. The automatic Friday
-// email signs as the client's main assistant (it sends from their Gmail);
-// a manual "Copy message" signs as whoever copies it if they're on this
-// client, else the main assistant. No name = "The Modern Concierge Team".
+// email signs as the client's main assistant (it sends from their Gmail,
+// untouched by the fix below). A manual "Copy message" (end-of-period
+// reports especially — Heidi sends those, not the client's assigned
+// assistant) signs as whoever's actually logged in and sending it, since
+// that's who the client is really hearing from — falling back to the
+// client's main assistant only for a shared Admin login with nobody
+// individually signed in. No name at all = "The Modern Concierge Team".
 function coverNoteSignoff(signerName){
   const first = String(signerName||"").trim().split(/\s+/)[0];
   return first ? first + "\nThe Modern Concierge" : "The Modern Concierge Team";
 }
 function coverNoteSignerName(client){
+  if(state.role==="team" && state.currentAssistant) return state.currentAssistant.name;
   const ids = (client && client.assistantIds) || [];
-  const me = state.currentAssistant;
-  const id = me && ids.includes(me.id) ? me.id : ids[0];
-  const a = (state.settings.assistants||[]).find(x=>x.id===id);
+  const a = (state.settings.assistants||[]).find(x=>x.id===ids[0]);
   return a ? a.name : "";
 }
 function clientReportCoverNote(report, reportUrl){
@@ -2508,7 +2511,16 @@ async function copyReportCoverNote(clientId, kind, btnEl){
     return;
   }
   const text = clientReportCoverNote(report, url);
-  navigator.clipboard.writeText(text).then(()=>{
+  // Edit-before-copy instead of straight to clipboard — Heidi sends most of
+  // these (end-of-period reports especially) and wants to fix wording/the
+  // signature before it goes out, not paste it somewhere else to edit.
+  state.modal = { type:"reportCoverNote", clientId, kind, reportWindow, draft: text };
+  render();
+}
+function updateReportCoverNoteDraft(value){ if(state.modal) state.modal.draft = value; }
+function finishCopyReportCoverNote(){
+  const { clientId, kind, reportWindow, draft } = state.modal;
+  navigator.clipboard.writeText(draft).then(()=>{
     if(kind==="period" || kind==="lastPeriod") markPeriodRecapSent(clientId, reportWindow);
     // So the automatic Friday 4pm send skips a client someone already sent by hand.
     if(kind==="week") upsert("clients", clientId, { weeklyRecapSentForWeek: toLocalDateInputValue(reportWindow.friday.toISOString()) });
@@ -2517,11 +2529,21 @@ async function copyReportCoverNote(clientId, kind, btnEl){
     // actually happens every time instead of depending on an assistant
     // remembering to come back and clear them.
     deleteReceiptsInWindow(clientId, reportWindow);
-    if(!btnEl) return;
-    const orig = btnEl.textContent;
-    btnEl.textContent = "Copied ✓";
-    setTimeout(()=>{ btnEl.textContent = orig; }, 1500);
+    closeModal();
   }).catch(()=>{ alert("Couldn't copy to clipboard — your browser may be blocking it."); });
+}
+function renderReportCoverNoteModal(){
+  const draft = state.modal.draft || "";
+  return `
+    <div class="modal">
+      <h3>Edit message before copying</h3>
+      <div class="small" style="margin-bottom:8px;">Fix the signature, wording, anything — then copy. This gets marked as sent the moment you copy it, same as before.</div>
+      <textarea id="reportCoverNoteDraft" rows="11" style="width:100%;" oninput="updateReportCoverNoteDraft(this.value)">${escHtml(draft)}</textarea>
+      <div style="margin-top:12px;display:flex;justify-content:flex-end;gap:8px;">
+        <button class="secondary" onclick="closeModal()">Cancel</button>
+        <button onclick="finishCopyReportCoverNote()">Copy &amp; mark sent</button>
+      </div>
+    </div>`;
 }
 // ---- 8d. Contract renewal email ----
 const NEXT_TERM_TYPE = { pilot:"3month", "3month":"12month_new", "6month":"12month_new", "12month_new":"12month_renewal", "12month_renewal":"12month_renewal" };
@@ -16887,6 +16909,7 @@ function renderModal(){
     : state.modal.type==="weeklyTaskReview" ? renderWeeklyTaskReviewModal()
     : state.modal.type==="suggestVendor" ? renderSuggestVendorModal()
     : state.modal.type==="renewalDecision" ? renderRenewalDecisionModal()
+    : state.modal.type==="reportCoverNote" ? renderReportCoverNoteModal()
     : "";
   const NON_DISMISSABLE_MODALS = ["changeCodeGate","waitingOnRateGate","agreementGate","handbookGate","idUploadGate","w9UploadGate","appGuide","weeklyTaskReview"];
   const dismissable = !NON_DISMISSABLE_MODALS.includes(state.modal.type);
