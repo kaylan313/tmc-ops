@@ -3950,6 +3950,12 @@ const AWAITING_SIGNATURE_DAYS = 5;
 function touchpointContactStatus(t){
   if(t.status==="completed") return "complete";
   const log = t.contactLog||[];
+  // An Assistant Call Check-In is Tori checking in with the ASSISTANT, not
+  // the client — "Reached Client" has nothing to do with it, so any logged
+  // attempt at all (Called, Texted, whatever) counts as reached. The no-
+  // response/days-chasing logic below is about a hard-to-reach client,
+  // which doesn't apply to an internal check-in either.
+  if(t.type==="assistantCall") return log.length ? "reached" : "notStarted";
   if(log.some(e=>e.method==="reachedClient")) return "reached";
   if(!log.length) return "notStarted";
   const daysSinceFirst = (Date.now() - new Date(log[0].at).getTime())/86400000;
@@ -9599,7 +9605,7 @@ function renderClientCRM(clientId){
   // inside renderClientProfile's "contract" body) — matches the original
   // single Profile tab's behavior before this split.
   const subtabs = [["profile","Profile"],["tasks","Tasks"],["profileContract","Contract & Payment"]];
-  if(state.role==="admin") subtabs.push(["membership","Membership"]);
+  if(state.role==="admin" || canSeeRenewalWork()) subtabs.push(["membership","Membership"]);
   if(state.role==="admin" && client.id!==INTERNAL_CLIENT_ID) subtabs.push(["portal","Client Portal"]);
   if((state.role==="admin" || state.role==="team") && client.id!==INTERNAL_CLIENT_ID) subtabs.push(["estateManager","Estate Manager"]);
   subtabs.push(["emailTemplates","Email Templates"]);
@@ -9630,7 +9636,7 @@ function renderClientCRM(clientId){
     ${state.crmSubTab==="profile" ? renderClientProfile(client).profile : ""}
     ${state.crmSubTab==="profileContract" ? renderClientProfile(client).contract : ""}
     ${state.crmSubTab==="tasks" ? renderClientTasks(client) : ""}
-    ${state.crmSubTab==="membership" && state.role==="admin" ? renderClientMembership(client) : ""}
+    ${state.crmSubTab==="membership" && (state.role==="admin" || canSeeRenewalWork()) ? renderClientMembership(client) : ""}
     ${state.crmSubTab==="portal" && state.role==="admin" ? renderClientPortalSettings(client) : ""}
     ${state.crmSubTab==="estateManager" && (state.role==="admin" || state.role==="team") ? renderClientHomes(client) : ""}
     ${state.crmSubTab==="emailTemplates" ? renderClientEmailTemplates(client) : ""}
