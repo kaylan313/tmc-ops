@@ -3641,9 +3641,10 @@ function emailsNeededList(){
 // One config object drives everything below: change a day offset or add
 // a touchpoint here, nothing else needs to change.
 //
-// Each client has up to 3 stages (client.currentStage: "pilot"|"3month"|
-// "annual"), each with its own start date (pilotStartDate/
-// threeMonthStartDate/annualStartDate — see TOUCHPOINT_STAGE_FIELD).
+// Each client has up to 4 stages (client.currentStage: "pilot"|"3month"|
+// "6month"|"annual"), each with its own start date (pilotStartDate/
+// threeMonthStartDate/sixMonthStartDate/annualStartDate — see
+// TOUCHPOINT_STAGE_FIELD).
 // Touchpoints are generated from whichever stage the client is
 // currently in, counting days from THAT stage's start date — never from
 // when the previous touchpoint was completed, so the schedule can't drift.
@@ -3661,6 +3662,15 @@ const TOUCHPOINT_SCHEDULE = {
     { day:60, type:"call", label:"Check In Call", note:"Midpoint check in with the client." },
     { day:75, type:"dropin", label:"Drop In Visit and Renewal Call", note:"Final quality check, then present the annual agreement.", renewal:true }
   ],
+  // Same shape as 3month, just scaled 2x for a 180-day term — day 150
+  // lands exactly on the notice deadline (TERM_NOTICE_DAYS["6month"]=30
+  // before the day-180 end), so the renewal conversation starts right
+  // when the renewal email is due.
+  "6month": [
+    { day:60, type:"dropin", label:"Drop In Visit", note:"Visit while the assistant is working. Check quality and client satisfaction." },
+    { day:120, type:"call", label:"Check In Call", note:"Midpoint check in with the client." },
+    { day:150, type:"dropin", label:"Drop In Visit and Renewal Call", note:"Final quality check, then present the renewal agreement.", renewal:true }
+  ],
   annual: [
     { day:90, type:"call", label:"Check In Call", note:"Quarterly check in." },
     { day:180, type:"dropin", label:"Drop In Visit", note:"Mid year review of assistant performance." },
@@ -3668,8 +3678,8 @@ const TOUCHPOINT_SCHEDULE = {
     { day:320, type:"call", label:"Renewal Call", note:"Discuss renewing the annual agreement.", renewal:true }
   ]
 };
-const TOUCHPOINT_STAGE_LABELS = { pilot:"Pilot", "3month":"3 Month Contract", annual:"Annual Contract" };
-const TOUCHPOINT_STAGE_FIELD = { pilot:"pilotStartDate", "3month":"threeMonthStartDate", annual:"annualStartDate" };
+const TOUCHPOINT_STAGE_LABELS = { pilot:"Pilot", "3month":"3 Month Contract", "6month":"6 Month Contract", annual:"Annual Contract" };
+const TOUCHPOINT_STAGE_FIELD = { pilot:"pilotStartDate", "3month":"threeMonthStartDate", "6month":"sixMonthStartDate", annual:"annualStartDate" };
 const TOUCHPOINT_TYPE_LABELS = { call:"Call", dropin:"Drop In", assistantCall:"Assistant Call" };
 // Trigger for the assistant-directed touchpoint: days after the MAIN
 // assistant's assignment date (client.assistantAssignedDate), not from
@@ -3768,15 +3778,13 @@ function ensureAssistantTouchpoint(client, backfill){
 // touchpoint schedule has something real to generate from immediately
 // for the 30+ existing clients instead of starting blank. No-op once a
 // client already has currentStage set (explicitly, or from a prior run
-// of this). 6-month-term clients don't map cleanly onto the new 3-stage
-// model (Pilot/3 Month/Annual) — treated as 3 Month here since that's
-// the closer fit; worth a manual check per client if that's wrong for
-// any specific one (see currentStage on the Membership tab to fix).
+// of this).
 function migrateClientStageFromTermType(client){
   if(client.currentStage || !client.termStartDate) return null;
   const termType = client.termType || "pilot";
   if(termType==="pilot") return { currentStage:"pilot", pilotStartDate: client.termStartDate };
-  if(termType==="3month" || termType==="6month") return { currentStage:"3month", threeMonthStartDate: client.termStartDate };
+  if(termType==="3month") return { currentStage:"3month", threeMonthStartDate: client.termStartDate };
+  if(termType==="6month") return { currentStage:"6month", sixMonthStartDate: client.termStartDate };
   return { currentStage:"annual", annualStartDate: client.termStartDate };
 }
 function migrateAllClientStages(){
@@ -4212,6 +4220,7 @@ function renderClientTouchpointSchedule(client){
         </div>
         <div><label class="small">${stage==='pilot'?'▸ ':''}Pilot start date</label><input type="date" value="${client.pilotStartDate?client.pilotStartDate.slice(0,10):''}" onchange="updateClientStageField('${client.id}','pilotStartDate',this.value)"></div>
         <div><label class="small">${stage==='3month'?'▸ ':''}3 Month start date</label><input type="date" value="${client.threeMonthStartDate?client.threeMonthStartDate.slice(0,10):''}" onchange="updateClientStageField('${client.id}','threeMonthStartDate',this.value)"></div>
+        <div><label class="small">${stage==='6month'?'▸ ':''}6 Month start date</label><input type="date" value="${client.sixMonthStartDate?client.sixMonthStartDate.slice(0,10):''}" onchange="updateClientStageField('${client.id}','sixMonthStartDate',this.value)"></div>
         <div><label class="small">${stage==='annual'?'▸ ':''}Annual start date</label><input type="date" value="${client.annualStartDate?client.annualStartDate.slice(0,10):''}" onchange="updateClientStageField('${client.id}','annualStartDate',this.value)"></div>
       </div>
       <div class="small" style="margin-top:4px;">Renewing into a new annual cycle? Just update the Annual start date above to the new date — the old cycle's open touchpoints cancel and the full schedule regenerates from the new date automatically.</div>
