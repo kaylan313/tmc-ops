@@ -15408,8 +15408,17 @@ async function uploadTeamMemo(){
 }
 function toggleMemoArchive(){ state.memoArchiveOpen = !state.memoArchiveOpen; render(); }
 function openMemo(dataUrl, fileType){
-  if(fileType==="image") openImageViewer(dataUrl);
-  else window.open(dataUrl, "_blank");
+  if(fileType==="image"){ openImageViewer(dataUrl); return; }
+  // window.open() on a raw data: URL is silently blocked (blank tab) by
+  // modern browsers for anything that isn't an image — same
+  // Blob/createObjectURL conversion already used by
+  // downloadClientContract/downloadPayrollReportFile, which opens/
+  // downloads reliably everywhere.
+  fetch(dataUrl).then(r=>r.blob()).then(blob=>{
+    const url = URL.createObjectURL(blob);
+    window.open(url, "_blank");
+    setTimeout(()=>URL.revokeObjectURL(url), 60000);
+  }).catch(()=>{ alert("Couldn't open that file."); });
 }
 function renderTeamMemoCard(){
   const memos = state.teamMemos||[];
