@@ -4429,6 +4429,7 @@ const PORTAL_SECTIONS = [
   ["history","Task history"],
   ["referral","Referral rewards"],
   ["vendors","Vendors & inspections"],
+  ["policies","Insurance policies & due dates"],
   ["specialDates","Special dates on file"],
   ["activity","Activity log"]
 ];
@@ -6154,6 +6155,17 @@ function agingBadge(days){
   if(days==null || days<2) return "";
   const color = days>=7 ? "var(--danger)" : days>=3 ? "var(--warn)" : "#8a7a72";
   return `<span class="badge" style="background:${color};margin:0;">${days}d</span>`;
+}
+const POLICY_CATEGORIES = { home:"Home", auto:"Auto", business:"Business", other:"Other" };
+const POLICY_FREQUENCY_LABELS = { monthly:"Monthly", quarterly:"Quarterly", semiannual:"Semi-Annual", annual:"Annual" };
+// Due-date urgency for a policy premium — overdue (red) or due within 30
+// days (amber), otherwise no badge at all (not due soon enough to matter).
+function policyDueBadge(dueDateStr){
+  if(!dueDateStr) return "";
+  const days = daysUntil(parseYMD(dueDateStr), new Date());
+  if(days<0) return `<span class="badge" style="background:var(--danger);margin:0;">overdue ${-days}d</span>`;
+  if(days<=30) return `<span class="badge" style="background:var(--warn);margin:0;">due in ${days}d</span>`;
+  return "";
 }
 // Builds the data renderOpsLeadColumn() needs — shared by the Admin
 // Dashboard and by the Ops Lead's own Team dashboard, so "what Tori needs to
@@ -10185,7 +10197,8 @@ const PROFILE_SECTION_LIST = [
   ["dates","Birthdays & Special Dates"],
   ["info","Important Info & Logins"],
   ["notes","Client Notes"],
-  ["referrals","Referrals"]
+  ["referrals","Referrals"],
+  ["policies","Insurance Policies"]
 ];
 function toggleClientSectionVisibility(clientId, key){
   const client = state.clients.find(c=>c.id===clientId);
@@ -10396,6 +10409,42 @@ function renderClientProfile(client){
     </div>
   `;
 
+  const policiesBody = `
+    <div class="small" style="margin-bottom:8px;">Every insurance policy — home, auto, business, or anything else — with its premium and next due date in one place.</div>
+    ${(client.policies||[]).map((p,i)=>`
+      <div style="margin-bottom:10px;padding-bottom:10px;border-bottom:1px solid var(--cream-dark);">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          <select onchange="updatePolicyField('${client.id}',${i},'category',this.value)">
+            ${Object.entries(POLICY_CATEGORIES).map(([k,l])=>`<option value="${k}" ${p.category===k?'selected':''}>${l}</option>`).join("")}
+          </select>
+          <input value="${escHtml(p.label||'')}" placeholder="Label — e.g. Homeowners, 2019 Tesla Model 3" style="min-width:220px;" onchange="updatePolicyField('${client.id}',${i},'label',this.value)">
+          <button class="danger" onclick="removePolicy('${client.id}',${i})">Remove</button>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px;">
+          <input value="${escHtml(p.provider||'')}" placeholder="Insurance company" style="max-width:170px;" onchange="updatePolicyField('${client.id}',${i},'provider',this.value)">
+          <input value="${escHtml(p.policyNumber||'')}" placeholder="Policy #" style="max-width:140px;" onchange="updatePolicyField('${client.id}',${i},'policyNumber',this.value)">
+          <input value="${escHtml(p.premium||'')}" placeholder="Premium ($)" style="max-width:110px;" onchange="updatePolicyField('${client.id}',${i},'premium',this.value)">
+          <select onchange="updatePolicyField('${client.id}',${i},'frequency',this.value)">
+            ${Object.entries(POLICY_FREQUENCY_LABELS).map(([k,l])=>`<option value="${k}" ${p.frequency===k?'selected':''}>${l}</option>`).join("")}
+          </select>
+          <input type="date" value="${p.dueDate||''}" onchange="updatePolicyField('${client.id}',${i},'dueDate',this.value)">
+          ${policyDueBadge(p.dueDate)}
+        </div>
+        <input value="${escHtml(p.notes||'')}" placeholder="Notes (optional)" style="width:100%;margin-top:6px;" onchange="updatePolicyField('${client.id}',${i},'notes',this.value)">
+      </div>`).join("") || `<div class="small">No policies on file.</div>`}
+    <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap;align-items:center;">
+      <select id="pol_category_${client.id}" onchange="clientDraft('${client.id}').polCategory=this.value">
+        ${Object.entries(POLICY_CATEGORIES).map(([k,l])=>`<option value="${k}" ${(clientDraft(client.id).polCategory||'home')===k?'selected':''}>${l}</option>`).join("")}
+      </select>
+      <input id="pol_label_${client.id}" value="${escHtml(clientDraft(client.id).polLabel||'')}" oninput="clientDraft('${client.id}').polLabel=this.value" placeholder="Label — e.g. Homeowners, 2019 Tesla Model 3" style="min-width:220px;">
+      <input id="pol_provider_${client.id}" value="${escHtml(clientDraft(client.id).polProvider||'')}" oninput="clientDraft('${client.id}').polProvider=this.value" placeholder="Insurance company" style="max-width:170px;">
+      <input id="pol_number_${client.id}" value="${escHtml(clientDraft(client.id).polNumber||'')}" oninput="clientDraft('${client.id}').polNumber=this.value" placeholder="Policy #" style="max-width:140px;">
+      <input id="pol_premium_${client.id}" value="${escHtml(clientDraft(client.id).polPremium||'')}" oninput="clientDraft('${client.id}').polPremium=this.value" placeholder="Premium ($)" style="max-width:110px;">
+      <input id="pol_due_${client.id}" type="date" value="${clientDraft(client.id).polDue||''}" onchange="clientDraft('${client.id}').polDue=this.value">
+      <button class="secondary" onclick="addPolicy('${client.id}')">Add</button>
+    </div>
+  `;
+
   const homeInspectionBody = `
     <div class="small" style="margin-bottom:8px;">Periodic home maintenance checks — pest control, HVAC filter replacement, gutter clean-out, pressure washing, etc. Set the next due date and you'll get a reminder as it approaches.</div>
     ${(client.inspections||[]).map((ins,i)=>`
@@ -10505,6 +10554,7 @@ function renderClientProfile(client){
       ${hidden("info") ? "" : renderProfileSection("info", "7. Important Info & Logins", infoBody)}
       ${hidden("notes") ? "" : renderProfileSection("notes", "8. Client Notes", notesBody)}
       ${hidden("referrals") ? "" : renderProfileSection("referrals", "9. Referrals", referralsBody)}
+      ${hidden("policies") ? "" : renderProfileSection("policies", "10. Insurance Policies", policiesBody)}
     `,
     // "Contract & Payment" — legal/billing, kept separate from the profile
     // accordion above; already admin-only for the contract half.
@@ -11287,6 +11337,32 @@ function updateVendorField(clientId, index, field, value){
   const client = state.clients.find(c=>c.id===clientId);
   const vendors = (client.vendors||[]).map((v,i)=>i!==index ? v : { ...v, [field]:value });
   upsert("clients", clientId, { vendors });
+}
+function addPolicy(clientId){
+  const d = clientDraft(clientId);
+  const label = (d.polLabel||"").trim();
+  const provider = (d.polProvider||"").trim();
+  if(!label && !provider){ alert("Please enter at least a label or an insurance company."); return; }
+  const client = state.clients.find(c=>c.id===clientId);
+  const policy = {
+    id: newId("policy"), category: d.polCategory||"home", label, provider,
+    policyNumber: (d.polNumber||"").trim(), premium: (d.polPremium||"").trim(),
+    frequency: "annual", dueDate: d.polDue||"", notes: ""
+  };
+  const policies = [...(client.policies||[]), policy];
+  upsert("clients", clientId, { policies });
+  d.polLabel=""; d.polProvider=""; d.polNumber=""; d.polPremium=""; d.polDue="";
+  render();
+}
+function removePolicy(clientId, index){
+  const client = state.clients.find(c=>c.id===clientId);
+  const policies = (client.policies||[]).filter((_,i)=>i!==index);
+  upsert("clients", clientId, { policies });
+}
+function updatePolicyField(clientId, index, field, value){
+  const client = state.clients.find(c=>c.id===clientId);
+  const policies = (client.policies||[]).map((p,i)=>i!==index ? p : { ...p, [field]:value });
+  upsert("clients", clientId, { policies });
 }
 function addInspection(clientId){
   const d = clientDraft(clientId);
@@ -15864,6 +15940,10 @@ function renderClientPortal(){
           }).join("")}
           ${(client.inspections||[]).map(ins=>`<div class="list-item"><div>${ins.name}</div><span class="small">next due: ${ins.nextDue ? parseYMD(ins.nextDue).toLocaleDateString() : "not set"}</span></div>`).join("")}
           ${(!client.vendors||!client.vendors.length) && (!client.inspections||!client.inspections.length) ? `<div class="small">Nothing on file yet.</div>` : ""}
+        </div>` : ""}
+        ${show("policies") ? `<div class="card">
+          <h3>Insurance policies</h3>
+          ${(client.policies||[]).map(p=>`<div class="list-item"><div>${escHtml(p.label||'')}${p.provider?' — '+escHtml(p.provider):''}<span class="small" style="display:block;">${p.premium?'$'+escHtml(p.premium)+' '+(POLICY_FREQUENCY_LABELS[p.frequency]||p.frequency||''):''}</span></div><span class="small">${p.dueDate ? 'next due: '+parseYMD(p.dueDate).toLocaleDateString() : ''} ${policyDueBadge(p.dueDate)}</span></div>`).join("") || `<div class="small">Nothing on file yet.</div>`}
         </div>` : ""}
         ${show("specialDates") ? `<div class="card">
           <h3>Special dates on file</h3>
