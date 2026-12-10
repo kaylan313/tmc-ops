@@ -95,6 +95,12 @@ service cloud.firestore {
     // able to read or, worse, write here would defeat the point of having a
     // trustworthy history to restore from.
     match /settingsHistory/{document=**} { allow read, write: if false; }
+    // Card payments (functions/cardpointe.js): the CardPointe profile ids,
+    // charge attempts and billing-PIN lockouts are server-only. These match
+    // the default (no rule = denied); spelled out so nobody opens them up.
+    match /cardProfiles/{document=**} { allow read, write: if false; }
+    match /paymentAttempts/{document=**} { allow read, write: if false; }
+    match /billingPinAttempts/{document=**} { allow read, write: if false; }
     // A new hire's ID photo / W9 scan, in transit on the way to Google
     // Drive. Write-only from the client (the uploading assistant has no
     // special auth claim to scope "only their own doc" more tightly without
