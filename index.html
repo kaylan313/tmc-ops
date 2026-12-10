@@ -6038,7 +6038,7 @@ function renderMain(){
     case "goals": return (state.role==="admin" || state.role==="team") ? renderGoalsTab() : "";
     case "scorecard": return state.role==="admin" ? renderScorecardTab() : "";
     case "onboarding": return renderOnboarding();
-    case "team": return state.role==="admin" ? renderTeamAdmin() : renderTeamDirectory();
+    case "team": return (state.role==="admin" || canManagePayroll()) ? renderTeamAdmin() : renderTeamDirectory();
     case "orgchart": return (state.role==="admin" || canSeeRenewalWork()) ? renderOrgChart() : "";
     case "techSupport": return renderTechSupportTab();
     default: return "";
@@ -13855,6 +13855,7 @@ function renderTeamAdmin(){
   active.forEach(a=>{ const m = a.market||"Lafayette"; (byMarket[m]=byMarket[m]||[]).push(a); });
   return `
     <div class="flex-between"><h2>Team</h2><button onclick="openEmployeeEditor()">+ Add employee</button></div>
+    ${state.role==="admin" ? `
     <div class="card">
       <h3 style="margin:0;">My Tasks setup</h3>
       <div class="small" style="margin:4px 0 10px;">Pick which assistant record is you — once set, your admin login also gets a "My Tasks" tab (your own task list and clock-in, same as a Team Member login) so you don't have to log out and back in as yourself just to work your own client tasks.</div>
@@ -13862,7 +13863,7 @@ function renderTeamAdmin(){
         <option value="">— Not set —</option>
         ${active.map(a=>`<option value="${a.id}" ${state.settings.ownerAssistantId===a.id?'selected':''}>${escHtml(a.name)}</option>`).join("")}
       </select>
-    </div>
+    </div>` : ""}
     ${MARKETS.filter(m=>byMarket[m] && byMarket[m].length).map(m=>`
     <div class="card">
       <h3>${m} <span class="small">(${byMarket[m].length})</span></h3>
@@ -13905,6 +13906,7 @@ function renderTeamAdmin(){
       ` : ""}
     </div>` : ""}
     ${renderWeeklyRecapAdminCard()}
+    ${state.role==="admin" ? `
     <div class="card">
       <h3>Admin passcode</h3>
       <input id="admin_passcode" value="${state.settings.adminPasscode}" onchange="updateAdminPasscode(this.value)">
@@ -13913,7 +13915,7 @@ function renderTeamAdmin(){
       <h3>Your email (comment reply notifications)</h3>
       <div class="small" style="margin-bottom:8px;">The Admin login is shared, so there's no "you" the app can email automatically the way it does for assistants. Add your email here and you'll get a note whenever someone replies on a task you've commented on.</div>
       <input id="admin_notify_email" type="email" value="${escHtml(state.settings.adminNotifyEmail||'')}" onchange="updateAdminNotifyEmail(this.value.trim())">
-    </div>
+    </div>` : ""}
   `;
 }
 // Mirrors DEFAULT_NOTIFY_PREFS in functions/index.js — keep both in sync.
