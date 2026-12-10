@@ -10900,8 +10900,6 @@ ${client.contractSignatureDataUrl ? `<img src="${client.contractSignatureDataUrl
   URL.revokeObjectURL(url);
 }
 function renderPaymentSectionBody(client){
-  const card = client.cardOnFile;
-  const payments = (client.payments||[]).slice().reverse();
   return `
     <div class="small" style="margin-bottom:10px;">Confirm payment is set up before this client starts receiving support.</div>
     <label style="display:flex;align-items:center;gap:8px;margin-bottom:12px;">
@@ -10915,23 +10913,277 @@ function renderPaymentSectionBody(client){
     </label>
 
     <div style="margin-top:18px;padding-top:14px;border-top:1px solid var(--cream-dark);">
-      <div class="flex-between">
-        <label class="small" style="margin:0;">Card on file (CardPointe)</label>
-        <span class="badge">Not connected yet</span>
-      </div>
-      <div class="small" style="margin-top:4px;">
-        ${card ? `${escHtml(card.brand||'Card')} ending ${escHtml(card.last4)}, added ${new Date(card.addedAt).toLocaleDateString()} by ${escHtml(card.addedBy||'—')}.` : `No card on file.`}
-        Once our payment-processing partner's CardPointe credentials are added, this is where a card gets put on file and charged in real time — replacing the manual QuickBooks-then-click-done process, starting with Heidi's recurring billing.
-      </div>
-      ${payments.length ? `
-      <div class="table-scroll" style="margin-top:10px;"><table class="data-table">
-        <thead><tr><th>Date</th><th>Type</th><th>Description</th><th>Amount</th><th>Status</th></tr></thead>
-        <tbody>
-          ${payments.map(p=>`<tr><td>${new Date(p.processedAt).toLocaleDateString()}</td><td>${escHtml(p.type||'')}</td><td>${escHtml(p.description||'')}</td><td>$${Number(p.amount).toFixed(2)}</td><td>${escHtml(p.status||'')}</td></tr>`).join("")}
-        </tbody>
-      </table></div>` : `<div class="small" style="margin-top:6px;">No payments processed through the dashboard yet.</div>`}
+      ${renderCardOnFileBlock(client)}
     </div>
   `;
+}
+
+// ---- Card on file + charging (CardPointe via Sprocket, Dec 2026) ----
+// Server side: functions/cardpointe.js. Card numbers are typed ONLY into
+// CardPointe's own card form (an iframe from their site), which hands back a
+// token; this app never sees or stores a card number. Every card action
+// needs the billing PIN (server-checked secret, see cardpointe.js for why),
+// and the buttons only show for admin + the Docs & Billing Lead.
+// Preview mode fakes the whole flow in memory; nothing is charged.
+function canManageCards(){ return canManagePayroll(); }
+function cardActorName(){
+  return state.role==="admin" ? "Admin" : (state.currentAssistant ? state.currentAssistant.name : "Staff");
+}
+function loadCardpointeStatus(){
+  if(state.cardpointeStatus || state.cardpointeStatusLoading) return;
+  if(PREVIEW_MODE){ state.cardpointeStatus = { connected:true, testMode:true, preview:true }; return; }
+  if(!fns){ state.cardpointeStatus = { connected:false }; return; }
+  state.cardpointeStatusLoading = true;
+  withTimeout(fns.httpsCallable("getCardpointeStatus")(), 20000, "Card processing status")
+    .then(({data})=>{ state.cardpointeStatus = data || { connected:false }; })
+    .catch(e=>{ console.warn("getCardpointeStatus failed:", e); state.cardpointeStatus = { connected:false, error:true }; })
+    .finally(()=>{ state.cardpointeStatusLoading = false; if(!state.modal) render(); });
+}
+function paymentStatusBadge(p){
+  const map = { succeeded:["Paid","#8ba888"], declined:["Declined","#b55a4c"], check:["Check CardPointe","#c99a3d"] };
+  const [label, bg] = map[p.status] || [p.status||"", "#9a8f88"];
+  return `<span class="badge" style="background:${bg};margin:0;white-space:nowrap;">${escHtml(label)}</span>${p.testMode?` <span class="badge" style="background:#9a8f88;margin:0;">Test</span>`:""}`;
+}
+function renderCardOnFileBlock(client){
+  loadCardpointeStatus();
+  const st = state.cardpointeStatus;
+  const card = client.cardOnFile;
+  const payments = (client.payments||[]).slice().reverse();
+  const connected = !!(st && st.connected);
+  const badge = !st ? `<span class="badge" style="margin:0;">Checking…</span>`
+    : !connected ? `<span class="badge" style="margin:0;">Not connected yet</span>`
+    : st.preview ? `<span class="badge" style="background:#9a8f88;margin:0;">Preview (fake)</span>`
+    : st.testMode ? `<span class="badge" style="background:#c99a3d;margin:0;">Test mode</span>`
+    : `<span class="badge" style="background:#8ba888;margin:0;">Live</span>`;
+  const cardLine = card && card.last4
+    ? `<strong>${escHtml(card.brand||'Card')} ending ${escHtml(card.last4)}</strong>${card.expMonth?`, expires ${escHtml(card.expMonth)}/${escHtml(card.expYear||'')}`:''}. Added ${card.addedAt?new Date(card.addedAt).toLocaleDateString():''} by ${escHtml(card.addedBy||'—')}${card.testMode?' (test card)':''}.${card.lastChargedAt?` Last charged ${new Date(card.lastChargedAt).toLocaleDateString()}.`:''}`
+    : `No card on file.`;
+  const buttons = connected && canManageCards() ? `
+      <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="secondary" onclick="openCardModal('${client.id}','add')">${card&&card.last4?'Replace card':'+ Add card'}</button>
+        ${card&&card.last4?`<button onclick="openCardModal('${client.id}','charge')">💳 Charge card</button>
+        <button class="secondary" onclick="openCardModal('${client.id}','remove')">Remove card</button>`:''}
+      </div>` : "";
+  const help = !connected
+    ? `Once Sprocket's CardPointe credentials are added, this is where a card gets put on file and charged in real time, replacing the manual QuickBooks-then-click-done process, starting with recurring billing.`
+    : !canManageCards() ? `Only admin or the Docs &amp; Billing Lead can add or charge cards.` : "";
+  return `
+      <div class="flex-between">
+        <label class="small" style="margin:0;">Card on file (CardPointe)</label>
+        ${badge}
+      </div>
+      <div class="small" style="margin-top:4px;">${cardLine} ${help}</div>
+      ${buttons}
+      ${payments.length ? `
+      <div class="table-scroll" style="margin-top:10px;"><table class="data-table">
+        <thead><tr><th>Date</th><th>Type</th><th>Description</th><th>Amount</th><th>Status</th><th>By</th></tr></thead>
+        <tbody>
+          ${payments.map(p=>`<tr><td>${new Date(p.processedAt).toLocaleDateString()}</td><td>${escHtml(p.type||'')}</td><td>${escHtml(p.description||'')}${p.note?`<div class="small">${escHtml(p.note)}</div>`:''}</td><td>$${Number(p.amount).toFixed(2)}</td><td>${paymentStatusBadge(p)}</td><td>${escHtml(p.processedBy||'')}</td></tr>`).join("")}
+        </tbody>
+      </table></div>` : `<div class="small" style="margin-top:6px;">No payments processed through the dashboard yet.</div>`}`;
+}
+
+// The card form token lives here, not in state, so it never lands in a
+// re-render or anywhere saved.
+let cardTok = null;
+function newChargeRequestId(){
+  return "tmc" + Date.now().toString(36) + Math.random().toString(36).slice(2,8);
+}
+function openCardModal(clientId, mode){
+  if(!canManageCards()){ alert("Only admin or the Docs & Billing Lead can manage client cards."); return; }
+  const client = state.clients.find(c=>c.id===clientId);
+  if(!client) return;
+  cardTok = null;
+  state.modal = { type:"cardAction", mode, clientId, requestId: newChargeRequestId() };
+  render();
+}
+function cardTokenizerSrc(){
+  const st = state.cardpointeStatus || {};
+  const css = "body{margin:0;font-family:Jost,Arial,sans-serif;}"
+    + "input,select{font-size:15px;padding:7px;border:1px solid #d9cfc4;border-radius:6px;margin:2px 0 8px;}"
+    + "#ccnumfield{width:92%;}label{font-size:13px;color:#3b2b26;}.error{color:#b55a4c;}";
+  return `${st.tokenizerUrl}?useexpiry=true&usecvv=true&formatinput=true&tokenizewheninactive=true&inactivityto=600&invalidinputevent=true&css=${encodeURIComponent(css)}`;
+}
+// CardPointe's form posts the token to this window. Only trust messages
+// from the tokenizer's own origin.
+window.addEventListener("message", (e)=>{
+  const st = state.cardpointeStatus;
+  if(!st || !st.tokenizerUrl || !state.modal || state.modal.type!=="cardAction") return;
+  let origin; try{ origin = new URL(st.tokenizerUrl).origin; }catch(_){ return; }
+  if(e.origin !== origin) return;
+  let d; try{ d = typeof e.data==="string" ? JSON.parse(e.data) : e.data; }catch(_){ return; }
+  const msgEl = document.getElementById("card_tok_msg");
+  if(d && d.validationError){
+    cardTok = null;
+    if(msgEl){ msgEl.textContent = d.validationError; msgEl.style.color = "#b55a4c"; }
+    return;
+  }
+  if(d && d.message){
+    cardTok = { token: String(d.message), expiry: d.expiry ? String(d.expiry) : "", cvv: d.cvv ? String(d.cvv) : "" };
+    if(msgEl){ msgEl.textContent = `✓ Card ending ${String(d.message).slice(-4)} ready to save.`; msgEl.style.color = "#5e7f5b"; }
+  }
+});
+function previewFakeCard(){
+  cardTok = { token: "9418594164541111", expiry: "202912", cvv: "" };
+  const msgEl = document.getElementById("card_tok_msg");
+  if(msgEl){ msgEl.textContent = "✓ Fake Visa ending 1111 ready (preview only)."; msgEl.style.color = "#5e7f5b"; }
+}
+function renderCardActionModal(){
+  const m = state.modal;
+  const client = state.clients.find(c=>c.id===m.clientId) || {};
+  const card = client.cardOnFile || {};
+  const st = state.cardpointeStatus || {};
+  const pinField = `<div style="margin-top:10px;"><label class="small">Billing PIN</label>
+      <input type="password" id="card_pin" autocomplete="off" placeholder="Ask Kaylan if you don't have it"></div>`;
+  const testNote = st.preview ? `<div class="alert warn" style="margin:8px 0;">Preview: nothing is saved or charged.</div>`
+    : st.testMode ? `<div class="alert warn" style="margin:8px 0;">Test mode: use CardPointe test cards. No real money moves.</div>` : "";
+  const err = `<div id="card_err" class="small" style="color:#b55a4c;margin-top:8px;"></div>`;
+  const busy = m.busy ? "disabled" : "";
+  if(m.mode==="add") return `
+    <div class="modal">
+      <h3>💳 ${card.last4?'Replace':'Add'} card for ${escHtml(client.name||'')}</h3>
+      ${testNote}
+      <div class="small">Type the card into the box below. It goes straight to CardPointe, and this app only keeps the last 4 digits. CardPointe runs a $0 check to make sure the card is good.</div>
+      <div class="row" style="margin-top:10px;">
+        <div><label class="small">Name on card</label><input id="card_name" value="${escHtml(client.name||'')}"></div>
+        <div><label class="small">Billing ZIP</label><input id="card_zip" inputmode="numeric" maxlength="10"></div>
+      </div>
+      <div style="margin-top:6px;border:1px solid var(--cream-dark);border-radius:8px;padding:8px;background:#fff;">
+        ${st.preview
+          ? `<div class="small">CardPointe's secure card form shows here on the real site.</div><button class="secondary" style="margin-top:6px;" onclick="previewFakeCard()">Use a fake test card</button>`
+          : `<iframe id="card_tokenizer" title="Card details (CardPointe secure form)" src="${cardTokenizerSrc()}" style="width:100%;height:190px;border:0;" scrolling="no"></iframe>`}
+        <div id="card_tok_msg" class="small"></div>
+      </div>
+      ${card.last4?`<div class="small" style="margin-top:6px;">Saving replaces the ${escHtml(card.brand||'card')} ending ${escHtml(card.last4)}.</div>`:''}
+      ${pinField}${err}
+      <div style="margin-top:14px;display:flex;gap:8px;justify-content:flex-end;">
+        <button class="secondary" onclick="closeModal()">Cancel</button>
+        <button ${busy} onclick="submitSaveCard()">${m.busy?'Checking card…':'Save card'}</button>
+      </div>
+    </div>`;
+  if(m.mode==="charge"){
+    const month = new Date().toLocaleDateString([], {month:"long", year:"numeric"});
+    const amt = client.packagePrice ? Number(client.packagePrice).toFixed(2) : "";
+    return `
+    <div class="modal">
+      <h3>💳 Charge ${escHtml(client.name||'')}</h3>
+      ${testNote}
+      <div class="small">Card: <strong>${escHtml(card.brand||'Card')} ending ${escHtml(card.last4||'')}</strong></div>
+      <div class="row" style="margin-top:10px;">
+        <div><label class="small">Amount ($)</label><input type="number" id="charge_amount" min="0.01" step="0.01" value="${amt}" oninput="updateChargeButton()"></div>
+        <div><label class="small">Type</label><select id="charge_type">
+          <option value="recurring">Membership / recurring</option>
+          <option value="one-time">One-time</option>
+        </select></div>
+      </div>
+      <div style="margin-top:6px;"><label class="small">Description</label><input id="charge_desc" maxlength="200" value="Membership, ${escHtml(month)}"></div>
+      ${pinField}${err}
+      <div style="margin-top:14px;display:flex;gap:8px;justify-content:flex-end;">
+        <button class="secondary" onclick="closeModal()">Cancel</button>
+        <button id="charge_btn" ${busy} onclick="submitChargeCard()">${m.busy?'Charging…':(amt?`Charge $${amt}`:'Charge')}</button>
+      </div>
+    </div>`;
+  }
+  return `
+    <div class="modal">
+      <h3>Remove card for ${escHtml(client.name||'')}?</h3>
+      <div class="small">The ${escHtml(card.brand||'card')} ending ${escHtml(card.last4||'')} is deleted from CardPointe and can't be charged again. Payment history stays.</div>
+      ${pinField}${err}
+      <div style="margin-top:14px;display:flex;gap:8px;justify-content:flex-end;">
+        <button class="secondary" onclick="closeModal()">Cancel</button>
+        <button ${busy} onclick="submitRemoveCard()">${m.busy?'Removing…':'Remove card'}</button>
+      </div>
+    </div>`;
+}
+function updateChargeButton(){
+  const v = Number((document.getElementById("charge_amount")||{}).value);
+  const b = document.getElementById("charge_btn");
+  if(b && !(state.modal && state.modal.busy)) b.textContent = v>0 ? `Charge $${v.toFixed(2)}` : "Charge";
+}
+function cardModalError(msg){
+  const el = document.getElementById("card_err");
+  if(el) el.textContent = msg; else alert(msg);
+}
+function cardErrorText(e){
+  const msg = e && e.message ? String(e.message) : "";
+  if(/timed out$/.test(msg)) return "No answer yet from the server. Wait a minute and check the payment list before trying again. (Pressing the button again in this window is safe: it won't charge twice.)";
+  return msg || "Something went wrong. Try again.";
+}
+// Keep typed values across the busy re-render (the iframe is kept by not
+// re-rendering on the add screen; see submitSaveCard).
+function setCardBusy(on){
+  if(!state.modal) return;
+  state.modal.busy = on;
+  document.querySelectorAll(".modal button").forEach(b=>{ if(b.textContent!=="Cancel") b.disabled = on; });
+  const err = document.getElementById("card_err");
+  if(err){ err.style.color = on ? "#3b2b26" : "#b55a4c"; err.textContent = on ? "Working… keep this window open." : ""; }
+}
+async function submitSaveCard(){
+  const m = state.modal; if(!m || m.busy) return;
+  const pin = document.getElementById("card_pin").value.trim();
+  const nameOnCard = document.getElementById("card_name").value.trim();
+  const postal = document.getElementById("card_zip").value.trim();
+  if(!cardTok){ cardModalError("Finish typing the card number, expiration and CVV in the card box first."); return; }
+  if(!pin){ cardModalError("Enter the billing PIN."); return; }
+  if(state.cardpointeStatus && state.cardpointeStatus.preview){
+    const c = state.clients.find(x=>x.id===m.clientId);
+    if(c) c.cardOnFile = { provider:"cardpointe", last4: cardTok.token.slice(-4), brand:"Visa", expMonth:"12", expYear:"29", nameOnCard, testMode:true, addedAt:new Date().toISOString(), addedBy: cardActorName() };
+    cardTok = null; closeModal(); return;
+  }
+  setCardBusy(true);
+  try{
+    await withTimeout(fns.httpsCallable("saveCardOnFile")({ clientId: m.clientId, token: cardTok.token, expiry: cardTok.expiry, cvv: cardTok.cvv, nameOnCard, postal, pin, by: cardActorName() }), 45000, "Saving the card");
+    cardTok = null;
+    closeModal();
+  }catch(e){
+    setCardBusy(false);
+    cardModalError(cardErrorText(e));
+  }
+}
+async function submitChargeCard(){
+  const m = state.modal; if(!m || m.busy) return;
+  const amount = Math.round(Number(document.getElementById("charge_amount").value)*100)/100;
+  const type = document.getElementById("charge_type").value;
+  const description = document.getElementById("charge_desc").value.trim();
+  const pin = document.getElementById("card_pin").value.trim();
+  if(!(amount>0)){ cardModalError("Enter an amount."); return; }
+  if(!pin){ cardModalError("Enter the billing PIN."); return; }
+  const client = state.clients.find(x=>x.id===m.clientId) || {};
+  if(!confirm(`Charge $${amount.toFixed(2)} to ${client.name||'this client'}'s card ending ${(client.cardOnFile||{}).last4||''}?`)) return;
+  if(state.cardpointeStatus && state.cardpointeStatus.preview){
+    client.payments = (client.payments||[]).concat([{ id:m.requestId, amount, type, description, provider:"cardpointe", status:"succeeded", testMode:true, processedAt:new Date().toISOString(), processedBy: cardActorName() }]);
+    closeModal(); return;
+  }
+  setCardBusy(true);
+  try{
+    const { data } = await withTimeout(fns.httpsCallable("chargeClientCard")({ clientId: m.clientId, amount, type, description, requestId: m.requestId, pin, by: cardActorName() }), 110000, "Charging the card");
+    closeModal();
+    if(data && data.ok) alert(`Approved: $${amount.toFixed(2)} charged.`);
+    else alert(`Declined: ${(data && data.payment && data.payment.note) || "the card was declined"}. It's logged on the payment list. Nothing was charged.`);
+  }catch(e){
+    setCardBusy(false);
+    // A PIN or typing problem never reached CardPointe, so the same charge
+    // id is safe to retry. Anything else keeps the id, so a retry can't
+    // double-charge (the server refuses a reused id).
+    cardModalError(cardErrorText(e));
+  }
+}
+async function submitRemoveCard(){
+  const m = state.modal; if(!m || m.busy) return;
+  const pin = document.getElementById("card_pin").value.trim();
+  if(!pin){ cardModalError("Enter the billing PIN."); return; }
+  if(state.cardpointeStatus && state.cardpointeStatus.preview){
+    const c = state.clients.find(x=>x.id===m.clientId); if(c) delete c.cardOnFile;
+    closeModal(); return;
+  }
+  setCardBusy(true);
+  try{
+    await withTimeout(fns.httpsCallable("removeCardOnFile")({ clientId: m.clientId, pin, by: cardActorName() }), 30000, "Removing the card");
+    closeModal();
+  }catch(e){
+    setCardBusy(false);
+    cardModalError(cardErrorText(e));
+  }
 }
 function renderReferralStatus(client){
   const status = referralPayoutStatus(client);
@@ -17052,6 +17304,7 @@ function renderModal(){
     : state.modal.type==="suggestVendor" ? renderSuggestVendorModal()
     : state.modal.type==="renewalDecision" ? renderRenewalDecisionModal()
     : state.modal.type==="reportCoverNote" ? renderReportCoverNoteModal()
+    : state.modal.type==="cardAction" ? renderCardActionModal()
     : "";
   const NON_DISMISSABLE_MODALS = ["changeCodeGate","waitingOnRateGate","agreementGate","handbookGate","idUploadGate","w9UploadGate","appGuide","weeklyTaskReview"];
   const dismissable = !NON_DISMISSABLE_MODALS.includes(state.modal.type);

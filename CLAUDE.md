@@ -209,3 +209,11 @@ When working with Kaylan: no restrictions beyond the rest of this file.
 - Privacy is enforced in the app, not by the database: like the rest of the app (see "Known remaining gap" under Security), any signed-in session could read these docs from the browser console. And settings/access, which holds the admin's and Dev Director's goals, loads in every browser.
 - The Claude connector (`functions/claudeConnector.js`) goal tools work for every connected team member (their own page only). **That part needs `firebase deploy --only functions` (Kaylan)** before it goes live. Until then, only the Dev Director has goal tools.
 - The Monthly goals section was removed 2026-12-04 (Hannah). Goals already saved under a month (`M1`–`M12`) show in that month's quarter card, and their edit box keeps the month as an option so saving doesn't move them.
+
+## Card payments: CardPointe via Sprocket (Dec 2026)
+
+- `functions/cardpointe.js`: `getCardpointeStatus`, `saveCardOnFile` ($0 check + CardPointe profile), `chargeClientCard` (auth+capture, one-time `requestId` = `orderid`, double-charge guard in `paymentAttempts`), `removeCardOnFile`. UI: `renderCardOnFileBlock` / `renderCardActionModal` in index.html (client Payment Setup section), buttons for `canManageCards()` (= admin or Docs & Billing Lead).
+- Card numbers only go into CardPointe's hosted iFrame tokenizer. The app gets a token and never stores card numbers. Profile ids live in `cardProfiles/{clientId}` (rules-denied); the client doc keeps only a display copy (`cardOnFile`: brand, last4, expiry) plus `payments`.
+- **Every card action needs `BILLING_PIN` (server secret).** The anonymous sign-in means the server can't trust the caller's role (see Security → Known remaining gap). Lockouts are tracked in `billingPinAttempts`. Replace it with a role check once per-role login exists.
+- Settings: params `CARDPOINTE_MERCHANT_ID` and `CARDPOINTE_SITE` (`fts-uat` = test); secrets `CARDPOINTE_API_USER`, `CARDPOINTE_API_PASSWORD` and `BILLING_PIN`. A secret set to `not-set-yet` = not connected. Setup steps are in `HANDOFF-card-payments.md`.
+- Known gap: `clients` is writable from any session, so a `payments` row in the app isn't proof of payment. The CardPointe dashboard is the record of truth.

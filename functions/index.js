@@ -1707,12 +1707,13 @@ exports.disconnectGoogleCalendar = onCall(async (request) => {
 const { createClaudeConnector } = require("./claudeConnector");
 exports.claudeConnector = onRequest({ cors: false }, createClaudeConnector({ getDb: () => admin.firestore() }));
 
-// CardPointe card-on-file charging — scaffolded ahead of the actual API
-// credentials from our payment-processing partner. See the comment at the
-// top of cardpointe.js for how it's gated until those arrive.
+// CardPointe card-on-file charging through Sprocket. See the comment at the
+// top of cardpointe.js for setup (params + secrets) and who can use it.
 const cardpointe = require("./cardpointe");
+exports.getCardpointeStatus = cardpointe.getCardpointeStatus;
 exports.saveCardOnFile = cardpointe.saveCardOnFile;
 exports.chargeClientCard = cardpointe.chargeClientCard;
+exports.removeCardOnFile = cardpointe.removeCardOnFile;
 
 // ---- Automatic weekly client recaps (functions/weeklyReports.js) ----
 const createWeeklyReports = require("./weeklyReports");
