@@ -492,6 +492,16 @@ const PACKAGE_TIERS = [
   { key:"setup_unpack", label:"New Home Setup — The Unpack", hours:8, price:550 },
   { key:"setup_settle", label:"New Home Setup — The Settle (Most Popular)", hours:16, price:950 },
   { key:"setup_fullmovein", label:"New Home Setup — The Full Move-In (Assistant + Handyman)", hours:30, price:2500 },
+  // Seasonal one-time packages (Holiday Concierge flyer, Dec 2026) — same
+  // one-time/flat-rate shape as Home Reset above, but their own overage
+  // rate ($65/hr, with approval, vs. the normal $50/hr) since that's what
+  // the flyer actually quotes. Gift Shopping and Holiday Home Prep are
+  // priced identically (5hrs/$325) — see resolvePackageTier() below for why
+  // that forced packageTierKey to exist instead of relying on the
+  // hours+price match every other tier uses.
+  { key:"holiday_gifts", label:"Holiday — Gift Shopping & Wrapping", hours:5, price:325, overageRate:65, note:"Gifts and wrapping supplies cost extra. Lafayette/East Baton Rouge delivery included; surrounding towns may incur a fee confirmed at booking." },
+  { key:"holiday_homeprep", label:"Holiday — Holiday Home Preparation", hours:5, price:325, overageRate:65, note:"Décor takedown/packing/storage and/or sourcing + coordinating a decorator. Storage supplies, decorations, and vendor services cost extra." },
+  { key:"holiday_party", label:"Holiday — Holiday Party Planning", hours:10, price:650, overageRate:65, note:"Vision/budget planning, vendor sourcing, quotes, booking coordination, event timeline. Food/décor/rentals/vendor services cost extra; onsite event support quoted separately." },
   // Grandfathered — kept only so existing clients on these older prices
   // keep showing their real tier name instead of falling back to "Custom."
   // Never offered to new clients.
@@ -499,7 +509,33 @@ const PACKAGE_TIERS = [
   { key:"legacy_ongoing60_2400", label:"Legacy — 60 hrs/mo, $2,400 (grandfathered only)", hours:60, price:2400 },
   { key:"legacy_ongoing80_3200", label:"Legacy — 80 hrs/mo, $3,200 (grandfathered only)", hours:80, price:3200 }
 ];
-const OVERAGE_RATE = 50; // $/hr beyond the package
+const OVERAGE_RATE = 50; // $/hr beyond the package (default — see overageRateFor)
+const HOLIDAY_MEMBERSHIP_CREDIT = 50;
+const HOLIDAY_MEMBERSHIP_CREDIT_WINDOW_DAYS = 30;
+// Prefer the tier the client was actually put on (by key) over the
+// hours+price match every other lookup in this app uses — needed because
+// two Holiday tiers share the same hours+price (5hrs/$325) and would
+// otherwise be indistinguishable. Falls back to hours+price for clients
+// set before packageTierKey existed (every pre-Dec-2026 client).
+function resolvePackageTier(client){
+  if(client.packageTierKey){
+    const byKey = PACKAGE_TIERS.find(t=>t.key===client.packageTierKey);
+    if(byKey) return byKey;
+  }
+  return PACKAGE_TIERS.find(t=>t.hours===client.packageHours && t.price===client.packagePrice) || null;
+}
+function overageRateFor(client){
+  const tier = resolvePackageTier(client);
+  return (tier && tier.overageRate) || OVERAGE_RATE;
+}
+// The $50-toward-first-membership-month credit from a completed Holiday
+// package (flyer, Dec 2026) — one per household/business, good for 30 days
+// after the service wraps. Mirrors clientReferralDiscountStatus's
+// derived-not-stored pattern, just with a date window instead of a count.
+function holidayCreditEligible(client){
+  if(!client.holidayServiceCompletedAt || client.holidayCreditRedeemed) return false;
+  return daysSince(client.holidayServiceCompletedAt) <= HOLIDAY_MEMBERSHIP_CREDIT_WINDOW_DAYS;
+}
 
 
 // Lead Organizer — prospects to follow up with, plus paused clients to
@@ -2001,7 +2037,7 @@ function overageFor(client){
   const used = hoursUsed(client.id);
   const pkg = effectivePackageHours(client);
   const overHours = Math.max(0, used - pkg);
-  return { overHours, amount: overHours * OVERAGE_RATE };
+  return { overHours, amount: overHours * overageRateFor(client) };
 }
 
 // ---- 8b. Payroll period + dashboard helpers ----
@@ -2253,12 +2289,13 @@ function buildClientReport(client, window, kind){
   const used = isPeriodKind ? hoursForClientInPeriod(client.id, window) : hoursUsed(client.id);
   const pkg = isPeriodKind ? effectivePackageHours(client, window) : effectivePackageHours(client);
   const overHours = Math.max(0, used - pkg);
+  const overageRate = overageRateFor(client);
   return {
     kind, client, week: window, inProgress, researching, todo, completed, workedOn,
     windowHoursByTask, hoursThisWindow, otherHours,
     hoursUsed: used, packageHours: pkg,
     hoursRemaining: Math.max(0, pkg - used),
-    overHours, overageAmount: overHours * OVERAGE_RATE,
+    overHours, overageAmount: overHours * overageRate, overageRate,
     billingPeriod: isPeriodKind ? window : currentBillingPeriod(client),
     signerName: "The Modern Concierge Team",
     // Every client, no per-client toggle (Nov 2026, Kaylan) — same rule
@@ -2428,7 +2465,7 @@ function clientReportHtml(report){
         <div class="bar-track"><div class="bar-fill" style="width:${pct}%;"></div></div>
         <div class="bar-ends"><span>0h</span><span>${pkg}h</span></div>
         <div class="bar-pct">${pct}% used</div>
-        ${report.overHours>0 ? `<div class="renews" style="color:#e8b4a8;font-style:normal;">${formatHoursMinutes(report.overHours)} over package — $${report.overageAmount.toFixed(2)} overage at $${OVERAGE_RATE}/hr</div>` : ""}
+        ${report.overHours>0 ? `<div class="renews" style="color:#e8b4a8;font-style:normal;">${formatHoursMinutes(report.overHours)} over package — $${report.overageAmount.toFixed(2)} overage at $${report.overageRate}/hr</div>` : ""}
         ${report.billingPeriod ? `<div class="renews">Billing period ends ${fmtShort(new Date(report.billingPeriod.end.getTime()-1))}</div>` : ""}
       </div>
     </div>
@@ -2486,7 +2523,7 @@ function clientReportCoverNote(report, reportUrl){
     : "";
   const overageLine = report.overHours>0
     ? " You went over your package by " + formatHoursMinutes(report.overHours) + " this " + (isPeriod?"period":"week")
-      + " — that's a $" + report.overageAmount.toFixed(2) + " overage at $" + OVERAGE_RATE + "/hr."
+      + " — that's a $" + report.overageAmount.toFixed(2) + " overage at $" + report.overageRate + "/hr."
     : "";
   return "Hi " + firstName + ",\n\n"
     + reportLine + " We logged " + formatHoursMinutes(report.hoursThisWindow) + " of work for you this " + (isPeriod?"period":"week") + "."
@@ -9465,8 +9502,8 @@ function setOnlyMyClients(on){ state.onlyMyClients = !!on; render(); }
 // list is the Membership view only.
 const CLIENT_GROUP_DEFS = [
   { key:"oneTime", label:"One-Time", match:c=>{
-      const tier = PACKAGE_TIERS.find(t=>t.hours===c.packageHours && t.price===c.packagePrice);
-      return !!(tier && tier.key.startsWith("reset_"));
+      const tier = resolvePackageTier(c);
+      return !!(tier && (tier.key.startsWith("reset_") || tier.key.startsWith("holiday_")));
     } },
   { key:"pilot", label:"Pilot", match:c=>(c.termType||"pilot")==="pilot" },
   { key:"3month", label:"3 Month", match:c=>c.termType==="3month" },
@@ -11389,8 +11426,9 @@ function renderClientMembership(client){
   const used = hoursUsed(client.id);
   const overage = overageFor(client);
   const pkg = effectivePackageHours(client);
-  const currentTier = PACKAGE_TIERS.find(t=>t.hours===client.packageHours && t.price===client.packagePrice);
-  const isHomeReset = currentTier && (currentTier.key.startsWith("reset_") || currentTier.key.startsWith("setup_"));
+  const currentTier = resolvePackageTier(client);
+  const isHomeReset = currentTier && (currentTier.key.startsWith("reset_") || currentTier.key.startsWith("setup_") || currentTier.key.startsWith("holiday_"));
+  const isHolidayTier = currentTier && currentTier.key.startsWith("holiday_");
   const period = currentBillingPeriod(client);
   const periodStartDate = period ? period.start.toISOString().slice(0,10) : null;
   const rolloverActive = !!(periodStartDate && client.rolloverHours && client.rolloverPeriodStart===periodStartDate);
@@ -11413,6 +11451,7 @@ function renderClientMembership(client){
           </select>
         </div>
       </div>
+      ${currentTier && currentTier.note ? `<div class="small" style="margin-top:6px;color:#8a7a72;">${escHtml(currentTier.note)}</div>` : ""}
       <div class="row" style="margin-top:10px;">
         <div><label class="small">Billing anchor date</label><input type="date" value="${client.renewalDate?client.renewalDate.slice(0,10):''}" onchange="updateClientField('${client.id}','renewalDate',this.value)"></div>
         <div><label class="small">Current period</label><div style="padding:8px 10px;">${period ? period.start.toLocaleDateString() + " – " + new Date(period.end.getTime()-1).toLocaleDateString() : "—"}</div></div>
@@ -11436,7 +11475,21 @@ function renderClientMembership(client){
       </div>
       <div class="progress-bar" style="margin-top:10px;"><div style="width:${Math.min(100,(used/(pkg||1))*100)}%;"></div></div>
       <div class="small">${used.toFixed(1)} / ${pkg} hrs used this ${isHomeReset?'30-day cycle':'period'}${rolloverActive ? ` (includes +${client.rolloverHours} rolled over)` : ''}${extraActiveHours>0 ? ` (includes +${extraActiveHours} paid add-on)` : ''}</div>
-      ${overage.overHours>0 ? `<div class="alert warn" style="margin-top:6px;">${overage.overHours.toFixed(1)} hrs over package — $${overage.amount.toFixed(2)} overage at $${OVERAGE_RATE}/hr, due by the 1st of next month.</div>` : ""}
+      ${overage.overHours>0 ? `<div class="alert warn" style="margin-top:6px;">${overage.overHours.toFixed(1)} hrs over package — $${overage.amount.toFixed(2)} overage at $${overageRateFor(client)}/hr${isHolidayTier ? ' (requires approval)' : ', due by the 1st of next month'}.</div>` : ""}
+      ${isHolidayTier ? `
+      <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--cream-dark);">
+        <label class="small">Holiday service completed on</label>
+        <div class="row" style="margin-top:4px;">
+          <div><input type="date" value="${client.holidayServiceCompletedAt?client.holidayServiceCompletedAt.slice(0,10):''}" onchange="updateClientField('${client.id}','holidayServiceCompletedAt',this.value)"></div>
+        </div>
+        <div class="small" style="margin-top:6px;">
+          ${!client.holidayServiceCompletedAt ? `Set this once the package is wrapped up — starts the 30-day window for their $${HOLIDAY_MEMBERSHIP_CREDIT} credit toward a first membership month.`
+            : client.holidayCreditRedeemed ? `$${HOLIDAY_MEMBERSHIP_CREDIT} credit already redeemed.`
+            : holidayCreditEligible(client) ? `<strong>Eligible</strong> for the $${HOLIDAY_MEMBERSHIP_CREDIT} membership credit until ${new Date(new Date(client.holidayServiceCompletedAt).getTime()+HOLIDAY_MEMBERSHIP_CREDIT_WINDOW_DAYS*86400000).toLocaleDateString()}.`
+            : `30-day credit window has passed (completed ${parseYMD(client.holidayServiceCompletedAt).toLocaleDateString()}).`}
+        </div>
+        ${holidayCreditEligible(client) ? `<button class="secondary" style="margin-top:6px;" onclick="updateClientField('${client.id}','holidayCreditRedeemed',true)">Mark $${HOLIDAY_MEMBERSHIP_CREDIT} credit redeemed</button>` : ""}
+      </div>` : ""}
       <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--cream-dark);">
         <label class="small">Hour rollover — one-time extra hours for a specific upcoming/current period</label>
         ${client.rolloverHours && client.rolloverPeriodStart ? `<div class="small" style="margin:4px 0;">Currently: +${client.rolloverHours} hrs for the period starting ${parseYMD(client.rolloverPeriodStart).toLocaleDateString()}${rolloverActive ? ' (active now)' : ' (not this period)'}. <a href="#" onclick="clearRollover('${client.id}');return false;">Clear</a></div>` : ""}
@@ -11580,7 +11633,7 @@ function selectPackageTier(clientId, val){
   if(val==="custom") return;
   const tier = PACKAGE_TIERS.find(t=>t.key===val);
   if(!tier) return;
-  upsert("clients", clientId, { packageHours: tier.hours, packagePrice: tier.price });
+  upsert("clients", clientId, { packageHours: tier.hours, packagePrice: tier.price, packageTierKey: tier.key });
 }
 function markReferralPayoutPaid(clientId){
   const client = state.clients.find(c=>c.id===clientId);
@@ -15727,7 +15780,7 @@ function renderClientPortal(){
   const usagePct = effectivePkg ? (used/effectivePkg)*100 : 0;
   const tasks = state.tasks.filter(t=>t.clientId===client.id && t.status!=="Done");
   const weekReport = buildClientReport(client, currentReportWeek(), "week");
-  const tierInfo = PACKAGE_TIERS.find(t=>t.hours===client.packageHours && t.price===client.packagePrice);
+  const tierInfo = resolvePackageTier(client);
   const termEnd = termEndDate(client);
   const notice = noticeDeadline(client);
   const noticeDays = notice ? daysUntil(notice, new Date()) : null;
@@ -15843,7 +15896,7 @@ function renderClientPortal(){
           <div class="progress-bar"><div style="width:${Math.min(100,usagePct)}%;"></div></div>
           <div class="small">${used.toFixed(1)} / ${effectivePkg} hrs</div>
           ${overage.overHours>0
-            ? `<div class="alert danger" style="margin-top:8px;">You're ${overage.overHours.toFixed(1)} hrs over your package this period — $${overage.amount.toFixed(2)} in overage at $${OVERAGE_RATE}/hr will be invoiced.</div>`
+            ? `<div class="alert danger" style="margin-top:8px;">You're ${overage.overHours.toFixed(1)} hrs over your package this period — $${overage.amount.toFixed(2)} in overage at $${overageRateFor(client)}/hr will be invoiced.</div>`
             : usagePct>=90 ? `<div class="alert warn" style="margin-top:8px;">You're at ${Math.round(usagePct)}% of your package hours this period.</div>` : ""}
         </div>` : ""}
         ${show("openTasks") ? `<div class="card">
