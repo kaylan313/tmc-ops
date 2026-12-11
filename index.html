@@ -6197,6 +6197,35 @@ const POLICY_CATEGORIES = { home:"Home", auto:"Auto", business:"Business", other
 const POLICY_FREQUENCY_LABELS = { monthly:"Monthly", quarterly:"Quarterly", semiannual:"Semi-Annual", annual:"Annual" };
 // Due-date urgency for a policy premium — overdue (red) or due within 30
 // days (amber), otherwise no badge at all (not due soon enough to matter).
+// Insurance policies renewing within 10 days (or past their renewal date,
+// so a date that was never updated doesn't go quiet), shown under the
+// assistant's Client alerts. Clicking opens that client's Insurance Policies.
+const POLICY_ALERT_DAYS = 10;
+function policyRenewalAlerts(clients){
+  const now = new Date();
+  const out = [];
+  clients.forEach(c=>{
+    if(c.id===INTERNAL_CLIENT_ID) return;
+    (c.policies||[]).forEach(p=>{
+      if(!p.dueDate || !/^\d{4}-\d{2}-\d{2}$/.test(p.dueDate)) return;
+      const days = daysUntil(parseYMD(p.dueDate), now);
+      if(days > POLICY_ALERT_DAYS) return;
+      const name = escHtml([p.label, p.provider].filter(Boolean).join(" — ") || "Insurance policy");
+      const when = days<0 ? `renewal date passed ${-days}d ago (update it if it renewed)` : days===0 ? "renews today" : `renews in ${days}d`;
+      out.push({ days, level: days<=3 ? "danger" : "warn",
+        text: `${escHtml(c.name)}: ${name} ${when} (${parseYMD(p.dueDate).toLocaleDateString()})`,
+        onclick: `openClientPolicies('${c.id}')` });
+    });
+  });
+  return out.sort((a,b)=>a.days-b.days);
+}
+function openClientPolicies(clientId){
+  state.activeTab = "clients";
+  openClient(clientId);
+  state.crmSubTab = "profile";
+  state.profileOpenSections = new Set(["policies"]);
+  render();
+}
 function policyDueBadge(dueDateStr){
   if(!dueDateStr) return "";
   const days = daysUntil(parseYMD(dueDateStr), new Date());
@@ -9385,7 +9414,7 @@ function renderTeamDashboard(){
     .filter(r=>r.type!=="Special date" && myClientIds.has(r.client.id))
     .map(r=>({ level: r.days<0 ? "danger" : "warn",
       text: `${r.client.name}: ${r.label} — ${r.days<0 ? 'overdue '+Math.abs(r.days)+'d' : r.days===0 ? 'due today' : 'due in '+r.days+'d'} (${r.date.toLocaleDateString()})` }));
-  const alerts = [...myActiveClients.map(tierAlert), ...myActiveClients.map(periodEndingSoonAlert), ...myOperationalReminders].filter(Boolean);
+  const alerts = [...myActiveClients.map(tierAlert), ...myActiveClients.map(periodEndingSoonAlert), ...myOperationalReminders, ...policyRenewalAlerts(myActiveClients)].filter(Boolean);
   const myEntry = state.currentAssistant && activeEntryFor(state.currentAssistant.id);
   const myOpenTasks = state.tasks.filter(t=>t.status!=="Done" && taskBelongsToActiveClient(t) && (t.assignees||[]).includes(state.currentAssistant?.id));
   const myPending = state.tasks.filter(t=>t.status==="Pending approval" && (t.assignees||[]).includes(state.currentAssistant?.id));
@@ -9440,9 +9469,9 @@ function renderTeamDashboard(){
       </div>` : ""}
     <div class="card">
       <h3>Client alerts</h3>
-      <div class="small" style="margin-bottom:8px;">Package hours running close to the limit, billing periods ending within 7 days, and vendor service/inspection reminders for your clients.</div>
+      <div class="small" style="margin-bottom:8px;">Package hours running close to the limit, billing periods ending within 7 days, insurance policies renewing within 10 days, and vendor service/inspection reminders for your clients.</div>
       ${alerts.length===0 ? `<div class="small">Nothing to flag right now.</div>` :
-        alerts.map(a=>`<div class="alert ${a.level}">${a.text}</div>`).join("")}
+        alerts.map(a=>`<div class="alert ${a.level}"${a.onclick?` style="cursor:pointer;" onclick="${a.onclick}"`:""}>${a.text}</div>`).join("")}
     </div>
     <div class="card">
       <h3>Week ahead</h3>
