@@ -4733,8 +4733,11 @@ function addHome(clientId){
     // to live until now.
     const profile = (client && client.profile) || {};
     const preferences = [];
+    // Access info goes to the home's Access Codes tab (Dec 2026); the rest
+    // stays as preferences.
+    const accessCodes = [];
+    if(profile.homeAccess) accessCodes.push({ id:newId("ac"), label:"Home access", code:profile.homeAccess, notes:"" });
     [
-      ["homeAccess","Home access"],
       ["weeklySchedule","Weekly schedule"],
       ["petInfo","Pets"],
       ["specialPreferences","Other preferences"],
@@ -4752,10 +4755,18 @@ function addHome(clientId){
     const HOME_INFO_KEYWORDS = /alarm|code|gate|garage|wifi|wi-fi|key|lockbox|parking/i;
     ((client && client.importantInfo) || []).forEach(info=>{
       if(info.label && HOME_INFO_KEYWORDS.test(info.label)){
-        preferences.push({ id:newId("pr"), key:info.label, value:info.value||"" });
+        accessCodes.push({ id:newId("ac"), label:info.label, code:info.value||"", notes:"" });
       }
     });
     if(preferences.length) homeData.preferences = preferences;
+    if(accessCodes.length) homeData.accessCodes = accessCodes;
+    // Home-type insurance policies move from the profile to the first home's
+    // Insurance tab (taken off the profile so alerts don't count them twice).
+    const homePols = ((client && client.policies) || []).filter(p=>p.category==="home");
+    if(homePols.length){
+      homeData.policies = homePols.map(p=>({ ...p, id: p.id||newId("policy"), category:"homeowners" }));
+      upsert("clients", clientId, { policies: (client.policies||[]).filter(p=>p.category!=="home") });
+    }
   }
   upsertHome(clientId, homeId, homeData);
 }
@@ -4774,7 +4785,7 @@ function openHome(clientId, homeId){ state.selectedHomeId = homeId; state.homeSu
 function closeHome(){ state.selectedHomeId = null; render(); }
 // More tabs land here as sections are ported from estate-manager (projects,
 // utilities, documents, preferences, supplies).
-const HOME_SUBTABS = [["overview","Overview"],["checklist","Checklist"],["projects","Projects"],["utilities","Utilities & Services"],["documents","Documents"],["preferences","Preferences"],["supplies","Supplies"]];
+const HOME_SUBTABS = [["overview","Overview"],["checklist","Checklist"],["utilities","Vendors & Utilities"],["insurance","Insurance"],["access","Access Codes"],["projects","Projects"],["documents","Documents"],["preferences","Preferences"],["supplies","Supplies"]];
 // Mirrors the original estate-manager app's homeowner role, which saw every
 // tab except Financials (and, within Checklist, Daily Inspection) — kept
 // admin/team-only rather than built out as a homeowner-facing summary. The
@@ -4837,14 +4848,23 @@ function renderHomeDetail(client, home){
     <div class="tabs">
       ${visibleHomeSubtabs().map(([key,label])=>`<button class="${state.homeSubTab===key?'active':''}" onclick="state.homeSubTab='${key}';render();">${label}</button>`).join("")}
     </div>
-    ${state.homeSubTab==="overview" ? renderEstateOverview(client.id, home.id, home) : ""}
-    ${state.homeSubTab==="checklist" ? renderEstateChecklist(client.id, home.id, home) : ""}
-    ${state.homeSubTab==="projects" ? renderEstateProjects(client.id, home.id, home) : ""}
-    ${state.homeSubTab==="utilities" ? renderEstateUtilities(client.id, home.id, home) : ""}
-    ${state.homeSubTab==="documents" ? renderEstateDocuments(client.id, home.id, home) : ""}
-    ${state.homeSubTab==="preferences" ? renderEstatePreferences(client.id, home.id, home) : ""}
-    ${state.homeSubTab==="supplies" ? renderEstateSupplies(client.id, home.id, home) : ""}
+    ${renderHomeTabBody(client, home)}
   `;
+}
+// One place that maps a home tab to its screen, used by both the staff
+// view (renderHomeDetail) and the client portal (renderClientHomeDetail).
+function renderHomeTabBody(client, home){
+  const t = state.homeSubTab;
+  return t==="overview" ? renderEstateOverview(client.id, home.id, home)
+    : t==="checklist" ? renderEstateChecklist(client.id, home.id, home)
+    : t==="utilities" ? renderEstateUtilities(client.id, home.id, home)
+    : t==="insurance" ? renderEstateInsurance(client.id, home.id, home)
+    : t==="access" ? renderEstateAccessCodes(client.id, home.id, home)
+    : t==="projects" ? renderEstateProjects(client.id, home.id, home)
+    : t==="documents" ? renderEstateDocuments(client.id, home.id, home)
+    : t==="preferences" ? renderEstatePreferences(client.id, home.id, home)
+    : t==="supplies" ? renderEstateSupplies(client.id, home.id, home)
+    : "";
 }
 function renderEstateOverview(clientId, homeId, home){
   // A lighter summary than estate-manager's original dashboard (manually-
@@ -4855,7 +4875,7 @@ function renderEstateOverview(clientId, homeId, home){
     <div class="card">
       <h3>${escHtml(home.label||'Overview')}</h3>
       ${home.address?`<div class="small" style="margin-bottom:8px;">${escHtml(home.address)}</div>`:""}
-      <div class="small">Use the tabs above for this home's checklist, projects, utilities &amp; services, documents, preferences, and supplies.</div>
+      <div class="small">Use the tabs above for this home's checklist, vendors &amp; utilities, insurance, access codes, projects, documents, preferences, and supplies.</div>
     </div>
   `;
 }
@@ -4895,13 +4915,7 @@ function renderClientHomeDetail(client, home){
     <div class="tabs">
       ${visibleHomeSubtabs().map(([key,label])=>`<button class="${state.homeSubTab===key?'active':''}" onclick="state.homeSubTab='${key}';render();">${label}</button>`).join("")}
     </div>
-    ${state.homeSubTab==="overview" ? renderEstateOverview(client.id, home.id, home) : ""}
-    ${state.homeSubTab==="checklist" ? renderEstateChecklist(client.id, home.id, home) : ""}
-    ${state.homeSubTab==="projects" ? renderEstateProjects(client.id, home.id, home) : ""}
-    ${state.homeSubTab==="utilities" ? renderEstateUtilities(client.id, home.id, home) : ""}
-    ${state.homeSubTab==="documents" ? renderEstateDocuments(client.id, home.id, home) : ""}
-    ${state.homeSubTab==="preferences" ? renderEstatePreferences(client.id, home.id, home) : ""}
-    ${state.homeSubTab==="supplies" ? renderEstateSupplies(client.id, home.id, home) : ""}
+    ${renderHomeTabBody(client, home)}
   `;
 }
 
@@ -5290,6 +5304,31 @@ function saveUtilities(clientId, homeId, updater){
   updater(utilities);
   upsertHome(clientId, homeId, { utilities });
 }
+// Vendors & Utilities are grouped by type (Cleaning, Lawn, ...) under
+// headings, per Hannah (Dec 2026). Rows saved before types existed get a
+// best guess from their name/company (utilityType); editing the Type
+// dropdown saves a real one.
+const VENDOR_TYPES = [
+  ["cleaning","Cleaning"],["lawn","Lawn & Landscaping"],["pool","Pool"],["pest","Pest Control"],
+  ["hvac","HVAC"],["plumbing","Plumbing & Electrical"],["handyman","Handyman & Repairs"],
+  ["security","Security & Alarm"],["utilities","Utilities (Electric, Water, Gas)"],["internet","Internet, TV & Phone"],
+  ["trash","Trash & Recycling"],["seasonal","Seasonal (Christmas lights, etc.)"],["other","Other"]
+];
+const VENDOR_TYPE_GUESS = [
+  ["cleaning",/clean|maid|housekeep|janitor/i],["lawn",/lawn|landscap|yard|garden|mow|tree|irrigat|sprinkler/i],
+  ["pool",/pool|spa\b|hot tub/i],["pest",/pest|termite|exterminat|bug|mosquito/i],
+  ["hvac",/hvac|a\/c|\bac\b|air cond|heat|furnace|filter/i],["plumbing",/plumb|electric(ian|al)|drain|septic|water heater/i],
+  ["handyman",/handyman|repair|roof|gutter|paint|carpent/i],["security",/alarm|security|camera|adt|ring\b|simplisafe/i],
+  ["internet",/internet|wifi|wi-fi|cable|tv|phone|cox|at&t|att\b|xfinity|comcast|spectrum|starlink/i],
+  ["utilities",/electric|power|water|gas|utility|sewer|entergy|cleco|slemco|atmos/i],
+  ["trash",/trash|garbage|recycl|waste/i],["seasonal",/christmas|holiday|lights|decor/i]
+];
+function utilityType(u){
+  if(u.type && VENDOR_TYPES.some(([k])=>k===u.type)) return u.type;
+  const text = `${u.name||""} ${u.company||""}`;
+  const hit = VENDOR_TYPE_GUESS.find(([,re])=>re.test(text));
+  return hit ? hit[0] : "other";
+}
 function addHomeUtility(clientId, homeId){
   const d = clientDraft(clientId);
   const name = (d.huName||"").trim();
@@ -5299,13 +5338,17 @@ function addHomeUtility(clientId, homeId){
   const cost = (d.huCost||"").trim();
   const frequency = (d.huFrequency||"").trim();
   if(!name && !company){ alert("Please enter at least a name or company."); return; }
-  saveUtilities(clientId, homeId, utilities=>{ utilities.push({ name, company, loginInfo, responsibleParty, cost, frequency, directoryVendorId:null }); });
-  d.huName = ""; d.huCompany = ""; d.huLogin = ""; d.huResponsible = ""; d.huCost = ""; d.huFrequency = "";
+  const type = d.huType || utilityType({ name, company });
+  saveUtilities(clientId, homeId, utilities=>{ utilities.push({ type, name, company, loginInfo, responsibleParty, cost, frequency, directoryVendorId:null }); });
+  d.huName = ""; d.huCompany = ""; d.huLogin = ""; d.huResponsible = ""; d.huCost = ""; d.huFrequency = ""; d.huType = "";
 }
 function updateHomeUtility(clientId, homeId, index, field, value){
   saveUtilities(clientId, homeId, utilities=>{ if(utilities[index]) utilities[index][field] = value; });
 }
 function removeHomeUtility(clientId, homeId, index){
+  const u = homeUtilities(currentHome(clientId, homeId)||{})[index];
+  if(!u) return;
+  if(!confirm(`Remove ${[u.name,u.company].filter(Boolean).join(" — ")||"this vendor"}?`)) return;
   saveUtilities(clientId, homeId, utilities=>{ utilities.splice(index,1); });
 }
 function renderEstateUtilities(clientId, homeId, home){
@@ -5314,14 +5357,20 @@ function renderEstateUtilities(clientId, homeId, home){
   const d = clientDraft(clientId);
   return `
     <div class="card">
-      <h3>Utilities &amp; Services</h3>
-      <div class="small" style="margin-bottom:8px;">Electric, Water, WiFi, Lawncare, Maid, Christmas Lights, etc. — who the provider is, the login, who's responsible, and what it costs.</div>
-      ${utilities.map((u,i)=>{
+      <h3>Vendors &amp; Utilities</h3>
+      <div class="small" style="margin-bottom:8px;">Cleaning, lawn, pool, electric, Wi-Fi, Christmas lights, etc., grouped by type: who the provider is, the login, who's responsible, and what it costs.</div>
+      ${VENDOR_TYPES.map(([typeKey,typeLabel])=>{
+        const rows = utilities.map((u,i)=>({u,i})).filter(({u})=>utilityType(u)===typeKey);
+        if(!rows.length) return "";
+        return `<h4 style="margin:14px 0 6px;font-size:15px;">${typeLabel} <span class="small" style="font-weight:400;">(${rows.length})</span></h4>` + rows.map(({u,i})=>{
         const linked = u.directoryVendorId ? (state.vendors||[]).find(dv=>dv.id===u.directoryVendorId) : null;
         return `
         <div style="margin-bottom:10px;padding-bottom:10px;border-bottom:1px solid var(--cream-dark);">
           ${canEdit?`
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <select title="Type" style="width:auto;" onchange="updateHomeUtility('${clientId}','${homeId}',${i},'type',this.value)">
+              ${VENDOR_TYPES.map(([k,l])=>`<option value="${k}" ${utilityType(u)===k?'selected':''}>${l}</option>`).join("")}
+            </select>
             <input value="${escHtml(u.name||'')}" placeholder="Name — e.g. Electric" style="max-width:150px;" onchange="updateHomeUtility('${clientId}','${homeId}',${i},'name',this.value)">
             <input value="${escHtml(u.company||'')}" placeholder="Company" style="max-width:150px;" onchange="updateHomeUtility('${clientId}','${homeId}',${i},'company',this.value)">
             <input value="${escHtml(u.responsibleParty||'')}" placeholder="Who's responsible (name, phone, or email)" style="max-width:200px;" onchange="updateHomeUtility('${clientId}','${homeId}',${i},'responsibleParty',this.value)">
@@ -5346,9 +5395,14 @@ function renderEstateUtilities(clientId, homeId, home){
           ${u.loginInfo?`<div class="small">Login: ${escHtml(u.loginInfo)}</div>`:""}
           `}
         </div>`;
-      }).join("") || `<div class="small">No utilities or services on file yet.</div>`}
+        }).join("");
+      }).join("") || `<div class="small">No vendors or utilities on file yet.</div>`}
       ${canEdit?`
-      <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap;">
+      <div style="display:flex;gap:6px;margin-top:14px;flex-wrap:wrap;">
+        <select title="Type" style="width:auto;" onchange="clientDraft('${clientId}').huType=this.value">
+          <option value="">Type (guess from name)</option>
+          ${VENDOR_TYPES.map(([k,l])=>`<option value="${k}" ${d.huType===k?'selected':''}>${l}</option>`).join("")}
+        </select>
         <input value="${escHtml(d.huName||'')}" oninput="clientDraft('${clientId}').huName=this.value" placeholder="Name — e.g. Electric" style="max-width:150px;">
         <input value="${escHtml(d.huCompany||'')}" oninput="clientDraft('${clientId}').huCompany=this.value" placeholder="Company" style="max-width:150px;">
         <input value="${escHtml(d.huResponsible||'')}" oninput="clientDraft('${clientId}').huResponsible=this.value" placeholder="Who's responsible" style="max-width:180px;">
@@ -5359,6 +5413,170 @@ function renderEstateUtilities(clientId, homeId, home){
       </div>`:""}
     </div>
   `;
+}
+
+// ---- Estate Manager: Insurance (per home, Dec 2026) ----
+// Policies tied to the property live on the home (home.policies). Policies
+// about the person (auto, life, health, business) stay on the client
+// profile's Insurance Policies section. Same row shape as client.policies,
+// so policyDueBadge and the 10-day renewal alerts read both.
+const HOME_POLICY_CATEGORIES = { homeowners:"Homeowners", flood:"Flood", wind:"Wind / Hurricane", renters:"Renters / Condo", other:"Other" };
+function homePolicies(home){ return (home && home.policies) || []; }
+function saveHomePolicies(clientId, homeId, updater){
+  const home = currentHome(clientId, homeId);
+  if(!home) return;
+  const policies = homePolicies(home).map(p=>({ ...p }));
+  updater(policies);
+  upsertHome(clientId, homeId, { policies });
+}
+function addHomePolicy(clientId, homeId){
+  const d = clientDraft(clientId);
+  const label = (d.hpLabel||"").trim(), provider = (d.hpProvider||"").trim();
+  if(!label && !provider){ alert("Please enter at least a label or an insurance company."); return; }
+  saveHomePolicies(clientId, homeId, policies=>{ policies.push({
+    id:newId("policy"), category:d.hpCategory||"homeowners", label, provider,
+    policyNumber:(d.hpNumber||"").trim(), premium:(d.hpPremium||"").trim(),
+    frequency:"annual", dueDate:d.hpDue||"", notes:"" }); });
+  d.hpLabel=""; d.hpProvider=""; d.hpNumber=""; d.hpPremium=""; d.hpDue="";
+}
+function updateHomePolicy(clientId, homeId, id, field, value){
+  saveHomePolicies(clientId, homeId, policies=>{ const p = policies.find(x=>x.id===id); if(p) p[field] = value; });
+}
+function removeHomePolicy(clientId, homeId, id){
+  const p = homePolicies(currentHome(clientId, homeId)).find(x=>x.id===id);
+  if(!p) return;
+  if(!confirm(`Remove ${[p.label,p.provider].filter(Boolean).join(" — ")||"this policy"}? This can't be undone.`)) return;
+  saveHomePolicies(clientId, homeId, policies=>{ const i = policies.findIndex(x=>x.id===id); if(i>-1) policies.splice(i,1); });
+}
+function renderEstateInsurance(clientId, homeId, home){
+  const canEdit = estateCanEdit();
+  const policies = homePolicies(home);
+  const d = clientDraft(clientId);
+  const cat = (k)=>HOME_POLICY_CATEGORIES[k] || POLICY_CATEGORIES[k] || "Other";
+  return `
+    <div class="card">
+      <h3>Insurance</h3>
+      <div class="small" style="margin-bottom:8px;">Policies for this home: homeowners, flood, wind and so on. Auto, life, health and business policies are on the client's profile. Assistants get a Client alert 10 days before a renewal.</div>
+      ${policies.map(p=>canEdit?`
+        <div style="margin-bottom:10px;padding-bottom:10px;border-bottom:1px solid var(--cream-dark);">
+          <div style="display:flex;gap:6px;align-items:center;">
+            <select style="width:auto;flex:0 0 auto;margin:0;" onchange="updateHomePolicy('${clientId}','${homeId}','${p.id}','category',this.value)">
+              ${Object.entries(HOME_POLICY_CATEGORIES).map(([k,l])=>`<option value="${k}" ${p.category===k?'selected':''}>${l}</option>`).join("")}
+            </select>
+            <input value="${escHtml(p.label||'')}" placeholder="Label — e.g. Homeowners, Flood (NFIP)" style="flex:1;min-width:0;margin:0;" onchange="updateHomePolicy('${clientId}','${homeId}','${p.id}','label',this.value)">
+            <button class="danger" title="Remove this policy" style="flex:0 0 auto;margin:0;padding:6px 12px;font-size:13px;" onclick="removeHomePolicy('${clientId}','${homeId}','${p.id}')">Remove</button>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px;">
+            <input value="${escHtml(p.provider||'')}" placeholder="Insurance company" style="max-width:170px;" onchange="updateHomePolicy('${clientId}','${homeId}','${p.id}','provider',this.value)">
+            <input value="${escHtml(p.policyNumber||'')}" placeholder="Policy #" style="max-width:140px;" onchange="updateHomePolicy('${clientId}','${homeId}','${p.id}','policyNumber',this.value)">
+            <input value="${escHtml(p.premium||'')}" placeholder="Premium ($)" style="max-width:110px;" onchange="updateHomePolicy('${clientId}','${homeId}','${p.id}','premium',this.value)">
+            <select style="width:auto;" onchange="updateHomePolicy('${clientId}','${homeId}','${p.id}','frequency',this.value)">
+              ${Object.entries(POLICY_FREQUENCY_LABELS).map(([k,l])=>`<option value="${k}" ${p.frequency===k?'selected':''}>${l}</option>`).join("")}
+            </select>
+            <label class="small" style="margin:0;">Renews</label>
+            <input type="date" style="width:auto;" value="${p.dueDate||''}" onchange="updateHomePolicy('${clientId}','${homeId}','${p.id}','dueDate',this.value)">
+            ${policyDueBadge(p.dueDate)}
+          </div>
+          <input value="${escHtml(p.notes||'')}" placeholder="Notes (optional)" style="width:100%;margin-top:6px;" onchange="updateHomePolicy('${clientId}','${homeId}','${p.id}','notes',this.value)">
+        </div>`:`
+        <div style="margin-bottom:10px;padding-bottom:10px;border-bottom:1px solid var(--cream-dark);">
+          <div><b>${escHtml(p.label||cat(p.category))}</b>${p.provider?' — '+escHtml(p.provider):''} ${policyDueBadge(p.dueDate)}</div>
+          <div class="small">${escHtml(cat(p.category))}${p.policyNumber?' &middot; Policy # '+escHtml(p.policyNumber):''}${p.premium?' &middot; $'+escHtml(p.premium)+' '+escHtml((POLICY_FREQUENCY_LABELS[p.frequency]||'').toLowerCase()):''}${p.dueDate?' &middot; renews '+parseYMD(p.dueDate).toLocaleDateString():''}</div>
+          ${p.notes?`<div class="small">${escHtml(p.notes)}</div>`:""}
+        </div>`).join("") || `<div class="small">No policies on file for this home.</div>`}
+      ${canEdit?`
+      <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap;align-items:center;">
+        <select style="width:auto;" onchange="clientDraft('${clientId}').hpCategory=this.value">
+          ${Object.entries(HOME_POLICY_CATEGORIES).map(([k,l])=>`<option value="${k}" ${(d.hpCategory||'homeowners')===k?'selected':''}>${l}</option>`).join("")}
+        </select>
+        <input value="${escHtml(d.hpLabel||'')}" oninput="clientDraft('${clientId}').hpLabel=this.value" placeholder="Label" style="max-width:180px;">
+        <input value="${escHtml(d.hpProvider||'')}" oninput="clientDraft('${clientId}').hpProvider=this.value" placeholder="Insurance company" style="max-width:170px;">
+        <input value="${escHtml(d.hpNumber||'')}" oninput="clientDraft('${clientId}').hpNumber=this.value" placeholder="Policy #" style="max-width:130px;">
+        <input value="${escHtml(d.hpPremium||'')}" oninput="clientDraft('${clientId}').hpPremium=this.value" placeholder="Premium ($)" style="max-width:110px;">
+        <label class="small" style="margin:0;">Renews</label>
+        <input type="date" style="width:auto;" value="${d.hpDue||''}" oninput="clientDraft('${clientId}').hpDue=this.value">
+        <button class="secondary" onclick="addHomePolicy('${clientId}','${homeId}')">Add</button>
+      </div>`:""}
+    </div>`;
+}
+
+// ---- Estate Manager: Access Codes (per home, Dec 2026) ----
+// Door, alarm, gate, garage, Wi-Fi, lockbox, hidden key: one row each
+// (home.accessCodes = [{id, label, code, notes}]). Codes typed into
+// Preferences before this tab existed are found by keyword and offered
+// with a "Move to Access Codes" button. Nothing moves on its own.
+const ACCESS_CODE_KEYWORDS = /alarm|code|gate|garage|wifi|wi-fi|key|lockbox|parking|door|access|password/i;
+function homeAccessCodes(home){ return (home && home.accessCodes) || []; }
+function saveAccessCodes(clientId, homeId, updater){
+  const home = currentHome(clientId, homeId);
+  if(!home) return;
+  const accessCodes = homeAccessCodes(home).map(a=>({ ...a }));
+  updater(accessCodes);
+  upsertHome(clientId, homeId, { accessCodes });
+}
+function addHomeAccessCode(clientId, homeId){
+  const d = clientDraft(clientId);
+  const label = (d.acLabel||"").trim(), code = (d.acCode||"").trim(), notes = (d.acNotes||"").trim();
+  if(!label){ alert("Say what the code is for, e.g. Front door or Alarm."); return; }
+  saveAccessCodes(clientId, homeId, list=>{ list.push({ id:newId("ac"), label, code, notes }); });
+  d.acLabel=""; d.acCode=""; d.acNotes="";
+}
+function updateHomeAccessCode(clientId, homeId, id, field, value){
+  saveAccessCodes(clientId, homeId, list=>{ const a = list.find(x=>x.id===id); if(a) a[field] = value; });
+}
+function removeHomeAccessCode(clientId, homeId, id){
+  const a = homeAccessCodes(currentHome(clientId, homeId)).find(x=>x.id===id);
+  if(!a) return;
+  if(!confirm(`Remove the ${a.label||"access"} code?`)) return;
+  saveAccessCodes(clientId, homeId, list=>{ const i = list.findIndex(x=>x.id===id); if(i>-1) list.splice(i,1); });
+}
+// Moves one Preferences row into Access Codes: one save to the home with
+// both lists, so it's never in both places or neither.
+function movePreferenceToAccessCodes(clientId, homeId, prefId){
+  const home = currentHome(clientId, homeId);
+  if(!home) return;
+  const pref = homePreferences(home).find(p=>p.id===prefId);
+  if(!pref) return;
+  const accessCodes = homeAccessCodes(home).map(a=>({ ...a }));
+  accessCodes.push({ id:newId("ac"), label:pref.key||"Access", code:pref.value||"", notes:"" });
+  const preferences = homePreferences(home).filter(p=>p.id!==prefId).map(p=>({ ...p }));
+  upsertHome(clientId, homeId, { accessCodes, preferences });
+}
+function renderEstateAccessCodes(clientId, homeId, home){
+  const canEdit = estateCanEdit();
+  const codes = homeAccessCodes(home);
+  const d = clientDraft(clientId);
+  const inPrefs = canEdit ? homePreferences(home).filter(p=>ACCESS_CODE_KEYWORDS.test(p.key||"")) : [];
+  return `
+    <div class="card">
+      <h3>Access Codes</h3>
+      <div class="small" style="margin-bottom:8px;">Door, alarm, gate, garage, Wi-Fi, lockbox, hidden key. One row each.</div>
+      ${codes.map(a=>canEdit?`
+        <div style="display:flex;gap:6px;align-items:center;margin-bottom:6px;flex-wrap:wrap;">
+          <input value="${escHtml(a.label||'')}" placeholder="What it's for" style="max-width:180px;margin:0;" onchange="updateHomeAccessCode('${clientId}','${homeId}','${a.id}','label',this.value)">
+          <input value="${escHtml(a.code||'')}" placeholder="Code" style="max-width:160px;margin:0;font-family:monospace;" onchange="updateHomeAccessCode('${clientId}','${homeId}','${a.id}','code',this.value)">
+          <input value="${escHtml(a.notes||'')}" placeholder="Notes (optional)" style="flex:1;min-width:160px;margin:0;" onchange="updateHomeAccessCode('${clientId}','${homeId}','${a.id}','notes',this.value)">
+          <a href="#" onclick="removeHomeAccessCode('${clientId}','${homeId}','${a.id}');return false;">Remove</a>
+        </div>`:`
+        <div style="margin-bottom:6px;"><b>${escHtml(a.label||'')}</b>: <span style="font-family:monospace;">${escHtml(a.code||'')}</span>${a.notes?` <span class="small">(${escHtml(a.notes)})</span>`:''}</div>`).join("") || `<div class="small">No access codes on file yet.</div>`}
+      ${canEdit?`
+      <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap;">
+        <input value="${escHtml(d.acLabel||'')}" oninput="clientDraft('${clientId}').acLabel=this.value" placeholder="What it's for, e.g. Front door" style="max-width:200px;">
+        <input value="${escHtml(d.acCode||'')}" oninput="clientDraft('${clientId}').acCode=this.value" placeholder="Code" style="max-width:160px;">
+        <input value="${escHtml(d.acNotes||'')}" oninput="clientDraft('${clientId}').acNotes=this.value" placeholder="Notes (optional)" style="min-width:180px;">
+        <button class="secondary" onclick="addHomeAccessCode('${clientId}','${homeId}')">Add</button>
+      </div>`:""}
+    </div>
+    ${inPrefs.length?`
+    <div class="card">
+      <h3 style="font-size:16px;">Found in Preferences</h3>
+      <div class="small" style="margin-bottom:8px;">These look like codes. Move each one here so it's in one place.</div>
+      ${inPrefs.map(p=>`
+        <div class="flex-between" style="margin-bottom:6px;gap:8px;">
+          <div><b>${escHtml(p.key||'')}</b>: ${escHtml(p.value||'')}</div>
+          <button class="secondary" style="flex:0 0 auto;" onclick="movePreferenceToAccessCodes('${clientId}','${homeId}','${p.id}')">Move to Access Codes</button>
+        </div>`).join("")}
+    </div>`:""}`;
 }
 
 // ---- Estate Manager: Documents & Photos ----
@@ -6193,7 +6411,14 @@ function agingBadge(days){
   const color = days>=7 ? "var(--danger)" : days>=3 ? "var(--warn)" : "#8a7a72";
   return `<span class="badge" style="background:${color};margin:0;">${days}d</span>`;
 }
-const POLICY_CATEGORIES = { home:"Home", auto:"Auto", business:"Business", other:"Other" };
+const POLICY_CATEGORIES = { home:"Home", auto:"Auto", life:"Life", health:"Health", umbrella:"Umbrella", business:"Business", other:"Other" };
+// Profile categories once the client has an Estate Manager home: home
+// policies go on the home's Insurance tab instead.
+function profilePolicyCategories(client){
+  if(!clientHasEstateHomes(client.id)) return POLICY_CATEGORIES;
+  const { home, ...rest } = POLICY_CATEGORIES;
+  return rest;
+}
 const POLICY_FREQUENCY_LABELS = { monthly:"Monthly", quarterly:"Quarterly", semiannual:"Semi-Annual", annual:"Annual" };
 // Due-date urgency for a policy premium — overdue (red) or due within 30
 // days (amber), otherwise no badge at all (not due soon enough to matter).
@@ -6206,18 +6431,29 @@ function policyRenewalAlerts(clients){
   const out = [];
   clients.forEach(c=>{
     if(c.id===INTERNAL_CLIENT_ID) return;
-    (c.policies||[]).forEach(p=>{
+    ensureHomesSubscribed(c.id);
+    const items = (c.policies||[]).map(p=>({ p, home:null }));
+    (state.homesByClient[c.id]||[]).filter(h=>!h.archived).forEach(h=>homePolicies(h).forEach(p=>items.push({ p, home:h })));
+    items.forEach(({p, home})=>{
       if(!p.dueDate || !/^\d{4}-\d{2}-\d{2}$/.test(p.dueDate)) return;
       const days = daysUntil(parseYMD(p.dueDate), now);
       if(days > POLICY_ALERT_DAYS) return;
-      const name = escHtml([p.label, p.provider].filter(Boolean).join(" — ") || "Insurance policy");
+      const name = escHtml([p.label, p.provider].filter(Boolean).join(" — ") || "Insurance policy") + (home ? ` (${escHtml(home.label||"home")})` : "");
       const when = days<0 ? `renewal date passed ${-days}d ago (update it if it renewed)` : days===0 ? "renews today" : `renews in ${days}d`;
       out.push({ days, level: days<=3 ? "danger" : "warn",
         text: `${escHtml(c.name)}: ${name} ${when} (${parseYMD(p.dueDate).toLocaleDateString()})`,
-        onclick: `openClientPolicies('${c.id}')` });
+        onclick: home ? `openHomeInsurance('${c.id}','${home.id}')` : `openClientPolicies('${c.id}')` });
     });
   });
   return out.sort((a,b)=>a.days-b.days);
+}
+function openHomeInsurance(clientId, homeId){
+  state.activeTab = "clients";
+  openClient(clientId);
+  state.crmSubTab = "estateManager";
+  openHome(clientId, homeId);
+  state.homeSubTab = "insurance";
+  render();
 }
 function openClientPolicies(clientId){
   state.activeTab = "clients";
@@ -10476,7 +10712,7 @@ function renderClientProfile(client){
   `;
 
   const policiesBody = `
-    <div class="small" style="margin-bottom:8px;">Every insurance policy — home, auto, business, or anything else — with its premium and next due date in one place.</div>
+    <div class="small" style="margin-bottom:8px;">${estateHomes ? "Auto, life, health, business and other policies about the client. Home policies are on each home's Insurance tab in Estate Manager." : "Every insurance policy — home, auto, business, or anything else — with its premium and next due date in one place."}</div>
     ${(client.policies||[]).map((p,i)=>`
       <div style="margin-bottom:10px;padding-bottom:10px;border-bottom:1px solid var(--cream-dark);">
         <div style="display:flex;gap:6px;align-items:center;">
@@ -10497,10 +10733,18 @@ function renderClientProfile(client){
           ${policyDueBadge(p.dueDate)}
         </div>
         <input value="${escHtml(p.notes||'')}" placeholder="Notes (optional)" style="width:100%;margin-top:6px;" onchange="updatePolicyField('${client.id}',${i},'notes',this.value)">
+        ${estateHomes && p.category==="home" ? `
+        <div style="display:flex;gap:6px;align-items:center;margin-top:6px;flex-wrap:wrap;">
+          <span class="small">This is a home policy. Move it to a home in Estate Manager:</span>
+          <select style="width:auto;margin:0;" onchange="if(this.value) movePolicyToHome('${client.id}','${p.id||''}',${i},this.value)">
+            <option value="">Choose a home…</option>
+            ${(state.homesByClient[client.id]||[]).filter(h=>!h.archived).map(h=>`<option value="${h.id}">${escHtml(h.label||'Home')}</option>`).join("")}
+          </select>
+        </div>` : ""}
       </div>`).join("") || `<div class="small">No policies on file.</div>`}
     <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap;align-items:center;">
       <select id="pol_category_${client.id}" onchange="clientDraft('${client.id}').polCategory=this.value">
-        ${Object.entries(POLICY_CATEGORIES).map(([k,l])=>`<option value="${k}" ${(clientDraft(client.id).polCategory||'home')===k?'selected':''}>${l}</option>`).join("")}
+        ${Object.entries(profilePolicyCategories(client)).map(([k,l])=>`<option value="${k}" ${(clientDraft(client.id).polCategory||(estateHomes?'auto':'home'))===k?'selected':''}>${l}</option>`).join("")}
       </select>
       <input id="pol_label_${client.id}" value="${escHtml(clientDraft(client.id).polLabel||'')}" oninput="clientDraft('${client.id}').polLabel=this.value" placeholder="Label — e.g. Homeowners, 2019 Tesla Model 3" style="min-width:220px;">
       <input id="pol_provider_${client.id}" value="${escHtml(clientDraft(client.id).polProvider||'')}" oninput="clientDraft('${client.id}').polProvider=this.value" placeholder="Insurance company" style="max-width:170px;">
@@ -11411,7 +11655,7 @@ function addPolicy(clientId){
   if(!label && !provider){ alert("Please enter at least a label or an insurance company."); return; }
   const client = state.clients.find(c=>c.id===clientId);
   const policy = {
-    id: newId("policy"), category: d.polCategory||"home", label, provider,
+    id: newId("policy"), category: d.polCategory||(clientHasEstateHomes(clientId)?"auto":"home"), label, provider,
     policyNumber: (d.polNumber||"").trim(), premium: (d.polPremium||"").trim(),
     frequency: "annual", dueDate: d.polDue||"", notes: ""
   };
@@ -11428,6 +11672,19 @@ function removePolicy(clientId, index){
   if(!confirm(`Remove ${name}? This can't be undone.`)) return;
   const policies = (client.policies||[]).filter((_,i)=>i!==index);
   upsert("clients", clientId, { policies });
+}
+// Moves one profile policy onto a home's Insurance tab: adds it to the home,
+// then takes it off the profile, so it's never counted twice in alerts.
+function movePolicyToHome(clientId, policyId, index, homeId){
+  const client = state.clients.find(c=>c.id===clientId);
+  const home = currentHome(clientId, homeId);
+  if(!client || !home) return;
+  const list = client.policies||[];
+  const p = policyId ? list.find(x=>x.id===policyId) : list[index];
+  if(!p) return;
+  if(!confirm(`Move ${[p.label,p.provider].filter(Boolean).join(" — ")||"this policy"} to ${home.label||"this home"}?`)){ render(); return; }
+  upsertHome(clientId, homeId, { policies: [...homePolicies(home), { ...p, id: p.id||newId("policy"), category:"homeowners" }] });
+  upsert("clients", clientId, { policies: list.filter(x=>x!==p) });
 }
 function updatePolicyField(clientId, index, field, value){
   const client = state.clients.find(c=>c.id===clientId);
