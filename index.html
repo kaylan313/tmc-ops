@@ -10450,12 +10450,12 @@ function renderClientProfile(client){
     <div class="small" style="margin-bottom:8px;">Every insurance policy — home, auto, business, or anything else — with its premium and next due date in one place.</div>
     ${(client.policies||[]).map((p,i)=>`
       <div style="margin-bottom:10px;padding-bottom:10px;border-bottom:1px solid var(--cream-dark);">
-        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-          <select onchange="updatePolicyField('${client.id}',${i},'category',this.value)">
+        <div style="display:flex;gap:6px;align-items:center;">
+          <select style="width:auto;flex:0 0 auto;margin:0;" onchange="updatePolicyField('${client.id}',${i},'category',this.value)">
             ${Object.entries(POLICY_CATEGORIES).map(([k,l])=>`<option value="${k}" ${p.category===k?'selected':''}>${l}</option>`).join("")}
           </select>
-          <input value="${escHtml(p.label||'')}" placeholder="Label — e.g. Homeowners, 2019 Tesla Model 3" style="min-width:220px;" onchange="updatePolicyField('${client.id}',${i},'label',this.value)">
-          <button class="danger" onclick="removePolicy('${client.id}',${i})">Remove</button>
+          <input value="${escHtml(p.label||'')}" placeholder="Label — e.g. Homeowners, 2019 Tesla Model 3" style="flex:1;min-width:0;margin:0;" onchange="updatePolicyField('${client.id}',${i},'label',this.value)">
+          <button class="danger" title="Remove this policy" style="flex:0 0 auto;margin:0;padding:6px 12px;font-size:13px;" onclick="removePolicy('${client.id}',${i})">Remove</button>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px;">
           <input value="${escHtml(p.provider||'')}" placeholder="Insurance company" style="max-width:170px;" onchange="updatePolicyField('${client.id}',${i},'provider',this.value)">
@@ -11393,6 +11393,10 @@ function addPolicy(clientId){
 }
 function removePolicy(clientId, index){
   const client = state.clients.find(c=>c.id===clientId);
+  const p = (client.policies||[])[index];
+  if(!p) return;
+  const name = [p.label, p.provider].filter(Boolean).join(" — ") || "this policy";
+  if(!confirm(`Remove ${name}? This can't be undone.`)) return;
   const policies = (client.policies||[]).filter((_,i)=>i!==index);
   upsert("clients", clientId, { policies });
 }
