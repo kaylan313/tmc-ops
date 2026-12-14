@@ -561,6 +561,8 @@ let state = {
   leads: [],
   vendors: [],
   cardPurchases: [],
+  storageInventory: [],
+  storageDraft: {},
   teamMemos: [],
   teamMemosLastFetchAt: 0,
   teamMemosFetchInFlight: false,
@@ -5998,18 +6000,18 @@ function renderAppShell(){
     ? [
         { label:"Work", tabs:[["dashboard","Dashboard"],
           ...(state.settings.ownerAssistantId ? [["myTasks","My Tasks"]] : []),
-          ["tmcBrain","TMC Brain"],["clients","Clients"],["kanban","Task Board"],["calendar","Calendar"],["time","Time Tracking"],["vendorTickets","Vendor Requests"],["touchpoints","Touchpoints"]] },
+          ["tmcBrain","TMC Brain"],["clients","Clients"],["kanban","Task Board"],["calendar","Calendar"],["time","Time Tracking"],["vendorTickets","Vendor Requests"],["touchpoints","Touchpoints"],["storageInventory","Storage Inventory"]] },
         { label:"Money", tabs:[["payroll","Payroll"],["reports","Reports"],["renewals","Renewals"],["renewalsBoard","Renewals Board"],["cardPurchases","Card Purchases"]] },
         { label:"Growth", tabs:[["leads","Lead Organizer"],["vendors","Vendors"],["scorecard","Scorecard"],["content","Content Calendar"]] },
         { label:"Team", tabs:[["onboarding","Onboarding"],["team","Team"],["orgchart","Org Chart"],["goals","Goals"],["techSupport","Tech Support"]] }
       ]
     : canSeeRenewalWork()
     ? [
-        { label:"Work", tabs:[["dashboard","Dashboard"],["tmcBrain","TMC Brain"],["clients","Clients"],["kanban","Task Board"],["calendar","Calendar"],["time","Time Tracking"],["vendors","Vendors"],["vendorTickets","Vendor Requests"],["touchpoints","Touchpoints"],["renewalsBoard","Renewals Board"]] },
+        { label:"Work", tabs:[["dashboard","Dashboard"],["tmcBrain","TMC Brain"],["clients","Clients"],["kanban","Task Board"],["calendar","Calendar"],["time","Time Tracking"],["vendors","Vendors"],["vendorTickets","Vendor Requests"],["touchpoints","Touchpoints"],["renewalsBoard","Renewals Board"],["storageInventory","Storage Inventory"]] },
         { label:"Money", tabs:[["payroll","Payroll"],["reports","Reports"],["renewals","Renewals"],["cardPurchases","Card Purchases"]] },
         { label:"Team", tabs:[["orgchart","Org Chart"],["goals","Goals"],["team","Team"],["onboarding","Onboarding"],["techSupport","Tech Support"]] }
       ]
-    : [{ label:null, tabs:[["dashboard","Dashboard"],["tmcBrain","TMC Brain"],["clients","Clients"],["kanban","Task Board"],["calendar","Calendar"],["time","Time Tracking"],["vendors","Vendors"],["vendorTickets","Vendor Requests"],
+    : [{ label:null, tabs:[["dashboard","Dashboard"],["tmcBrain","TMC Brain"],["clients","Clients"],["kanban","Task Board"],["calendar","Calendar"],["time","Time Tracking"],["vendors","Vendors"],["vendorTickets","Vendor Requests"],["storageInventory","Storage Inventory"],
        ["team","Team"],["onboarding","Onboarding"],
        ["goals","Goals"], ["techSupport","Tech Support"]] }];
 
@@ -6071,6 +6073,7 @@ function renderMain(){
     case "vendorTickets": return renderVendorTicketsTab();
     case "touchpoints": return canSeeRenewalWork() ? renderTouchpointsTab() : "";
     case "cardPurchases": return canSeeRenewalWork() ? renderCardPurchasesTab() : "";
+    case "storageInventory": return (state.role==="admin" || state.role==="team") ? renderStorageInventoryTab() : "";
     case "calendar": return (state.role==="admin" || state.role==="team") ? renderCalendarTab() : "";
     case "goals": return (state.role==="admin" || state.role==="team") ? renderGoalsTab() : "";
     case "scorecard": return state.role==="admin" ? renderScorecardTab() : "";
@@ -8985,6 +8988,192 @@ function renderCardPurchaseRow(p){
 }
 function toggleCardPurchaseReviewed(id, reviewed){
   upsert("cardPurchases", id, { reviewed, reviewedAt: reviewed ? new Date().toISOString() : null });
+}
+
+// ---- Storage unit inventory (Dec 2026) — what's actually sitting in the
+// company storage unit (clothes, home decor, books, etc.), so nobody has to
+// physically go check. Any assistant can add what they drop off; only Tori
+// (Ops Lead) or admin can edit, remove, or flag "no more of these" — same
+// control/add split Kaylan asked for. Lazy-subscribed like cardPurchases
+// (photos pile up) rather than loaded for every login.
+const STORAGE_CATEGORIES = ["Clothes","Home Decor","Books","Other"];
+const STORAGE_CONDITIONS = ["New","Good","Fair","Needs Repair"];
+function canManageInventory(){
+  return state.role==="admin" || !!(state.currentAssistant && state.currentAssistant.isOpsLead);
+}
+let storageInventorySubscribed = false;
+function ensureStorageInventorySubscribed(){
+  if(storageInventorySubscribed || !FIREBASE_AVAILABLE) return;
+  storageInventorySubscribed = true;
+  subscribe("storageInventory", items=>{ state.storageInventory = items; if(!state.modal) render(); });
+}
+function currentInventoryActor(){
+  return state.role==="admin" ? { id:"admin", name:"Admin" } : { id: state.currentAssistant.id, name: state.currentAssistant.name };
+}
+async function addStorageItem(){
+  const d = state.storageDraft;
+  const name = (d.name||"").trim();
+  if(!name){ alert("Enter what the item is."); return; }
+  const fileInput = document.getElementById("storage_photo");
+  const file = fileInput && fileInput.files && fileInput.files[0];
+  let photo = null;
+  if(file){
+    try{ photo = await readAndCompressImage(file, 1400, 0.75); }
+    catch(e){ console.warn("Storage item photo read failed:", e); alert("Couldn't read that photo — adding the item without it."); }
+  }
+  const actor = currentInventoryActor();
+  const item = {
+    id: newId("stor"),
+    name, category: d.category||"Clothes",
+    categoryOther: d.category==="Other" ? (d.categoryOther||"").trim() : "",
+    quantity: d.quantity ? parseFloat(d.quantity) : 1,
+    condition: d.condition||"Good",
+    location: (d.location||"").trim(),
+    notes: (d.notes||"").trim(),
+    photo,
+    addedById: actor.id, addedBy: actor.name, addedAt: new Date().toISOString(),
+    status: "inStorage", removedAt: null, removedBy: null,
+    noMoreNeeded: false, noMoreNeededAt: null, noMoreNeededBy: null
+  };
+  const saved = await upsert("storageInventory", item.id, item);
+  if(saved){
+    d.name=""; d.quantity=""; d.location=""; d.notes=""; d.categoryOther="";
+    if(fileInput) fileInput.value = "";
+    render();
+  }
+}
+function updateStorageItemField(id, field, value){
+  upsert("storageInventory", id, { [field]: value });
+}
+function toggleStorageNoMoreNeeded(id, on){
+  const actor = currentInventoryActor();
+  upsert("storageInventory", id, {
+    noMoreNeeded: on,
+    noMoreNeededAt: on ? new Date().toISOString() : null,
+    noMoreNeededBy: on ? actor.name : null
+  });
+}
+function toggleStorageRemoved(id, removed){
+  const actor = currentInventoryActor();
+  upsert("storageInventory", id, {
+    status: removed ? "removed" : "inStorage",
+    removedAt: removed ? new Date().toISOString() : null,
+    removedBy: removed ? actor.name : null
+  });
+}
+function deleteStorageItem(id){
+  if(!confirm("Delete this item from the inventory? This can't be undone.")) return;
+  remove("storageInventory", id);
+}
+function updateStorageUnitInfoField(field, value){
+  state.settings[field] = value;
+  upsert("settings","access", { [field]: value });
+}
+function renderStorageUnitInfoCard(){
+  const s = state.settings;
+  const canEdit = canManageInventory();
+  return `
+    <div class="card">
+      <h3>Storage unit access</h3>
+      ${canEdit ? `
+      <div class="row">
+        <div><label class="small">Address</label><input value="${escHtml(s.storageUnitAddress||'')}" onchange="updateStorageUnitInfoField('storageUnitAddress',this.value)"></div>
+        <div><label class="small">Unit #</label><input value="${escHtml(s.storageUnitNumber||'')}" onchange="updateStorageUnitInfoField('storageUnitNumber',this.value)"></div>
+      </div>
+      <div class="row" style="margin-top:8px;">
+        <div><label class="small">Gate code</label><input value="${escHtml(s.storageUnitGateCode||'')}" onchange="updateStorageUnitInfoField('storageUnitGateCode',this.value)"></div>
+        <div><label class="small">Lock code / combo</label><input value="${escHtml(s.storageUnitLockCode||'')}" onchange="updateStorageUnitInfoField('storageUnitLockCode',this.value)"></div>
+      </div>
+      <div style="margin-top:8px;"><label class="small">Notes (hours, parking, anything else)</label><textarea onchange="updateStorageUnitInfoField('storageUnitAccessNotes',this.value)">${escHtml(s.storageUnitAccessNotes||'')}</textarea></div>
+      ` : `
+      <div class="small" style="line-height:1.8;">
+        ${s.storageUnitAddress ? `<div><strong>Address:</strong> ${escHtml(s.storageUnitAddress)}</div>` : ""}
+        ${s.storageUnitNumber ? `<div><strong>Unit #:</strong> ${escHtml(s.storageUnitNumber)}</div>` : ""}
+        ${s.storageUnitGateCode ? `<div><strong>Gate code:</strong> ${escHtml(s.storageUnitGateCode)}</div>` : ""}
+        ${s.storageUnitLockCode ? `<div><strong>Lock code / combo:</strong> ${escHtml(s.storageUnitLockCode)}</div>` : ""}
+        ${s.storageUnitAccessNotes ? `<div style="margin-top:4px;">${escHtml(s.storageUnitAccessNotes)}</div>` : ""}
+        ${!s.storageUnitAddress && !s.storageUnitNumber && !s.storageUnitGateCode && !s.storageUnitLockCode ? `<div>Not set yet — ask Tori.</div>` : ""}
+      </div>`}
+    </div>
+  `;
+}
+function renderStorageItemRow(item){
+  const canEdit = canManageInventory();
+  const removed = item.status==="removed";
+  return `
+    <div class="list-item" style="flex-direction:column;align-items:stretch;gap:6px;${removed?'opacity:.55;':''}">
+      <div class="flex-between">
+        <div>
+          <strong>${escHtml(item.name)}</strong> — ${item.category==="Other" && item.categoryOther ? escHtml(item.categoryOther) : escHtml(item.category)}
+          ${item.quantity ? ` · qty ${item.quantity}` : ""}
+          ${item.condition ? ` · ${escHtml(item.condition)}` : ""}
+          <div class="small">${escHtml(item.addedBy||'?')} · ${new Date(item.addedAt).toLocaleDateString()}${item.location ? ' · '+escHtml(item.location) : ''}</div>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
+          ${item.noMoreNeeded ? `<span class="badge" style="background:var(--danger);">🚫 No more needed</span>` : ""}
+          ${removed ? `<span class="badge" style="background:#8a7a72;">Removed</span>` : ""}
+        </div>
+      </div>
+      ${item.notes ? `<div class="small">${escHtml(item.notes)}</div>` : ""}
+      ${item.photo ? `<div><img src="${item.photo}" style="max-width:100px;max-height:100px;border-radius:6px;cursor:pointer;" onclick="openImageViewer('${item.photo}')"></div>` : ""}
+      ${canEdit ? `
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button class="secondary" style="padding:2px 8px;" onclick="toggleStorageNoMoreNeeded('${item.id}',${!item.noMoreNeeded})">${item.noMoreNeeded ? "Undo \"no more needed\"" : "No more of these"}</button>
+        <button class="secondary" style="padding:2px 8px;" onclick="toggleStorageRemoved('${item.id}',${!removed})">${removed ? "Mark back in storage" : "Mark removed / used"}</button>
+        <button class="danger" style="padding:2px 8px;" onclick="deleteStorageItem('${item.id}')">Delete</button>
+      </div>` : ""}
+    </div>
+  `;
+}
+function renderStorageInventoryTab(){
+  ensureStorageInventorySubscribed();
+  const filter = state.storageCategoryFilter || "all";
+  const showRemoved = !!state.storageShowRemoved;
+  const all = (state.storageInventory||[]).slice().sort((a,b)=> b.addedAt < a.addedAt ? -1 : 1);
+  const visible = all.filter(i=> (showRemoved || i.status!=="removed") && (filter==="all" || i.category===filter));
+  const d = state.storageDraft;
+  return `
+    <h2>Storage Inventory</h2>
+    <div class="small" style="margin-bottom:14px;">What's actually in the storage unit — clothes, home decor, books, and anything else. Any assistant can add what they drop off; Tori and Admin can edit, remove, or flag "no more of these."</div>
+    ${renderStorageUnitInfoCard()}
+    <div class="card">
+      <h3 style="margin:0 0 10px;">Add an item</h3>
+      <div class="row">
+        <div><label class="small">What is it</label><input id="storage_name" value="${escHtml(d.name||'')}" oninput="state.storageDraft.name=this.value" placeholder="e.g. Box of size M dresses"></div>
+        <div><label class="small">Category</label>
+          <select onchange="state.storageDraft.category=this.value;render();">
+            ${STORAGE_CATEGORIES.map(c=>`<option value="${c}" ${(d.category||'Clothes')===c?'selected':''}>${c}</option>`).join("")}
+          </select>
+        </div>
+      </div>
+      ${(d.category||'Clothes')==="Other" ? `<div style="margin-top:8px;"><label class="small">What kind of "Other"</label><input value="${escHtml(d.categoryOther||'')}" oninput="state.storageDraft.categoryOther=this.value"></div>` : ""}
+      <div class="row" style="margin-top:8px;">
+        <div><label class="small">Quantity</label><input type="number" step="1" id="storage_qty" value="${escHtml(d.quantity||'')}" oninput="state.storageDraft.quantity=this.value" placeholder="1"></div>
+        <div><label class="small">Condition</label>
+          <select onchange="state.storageDraft.condition=this.value">
+            ${STORAGE_CONDITIONS.map(c=>`<option value="${c}" ${(d.condition||'Good')===c?'selected':''}>${c}</option>`).join("")}
+          </select>
+        </div>
+        <div><label class="small">Where in the unit (optional)</label><input value="${escHtml(d.location||'')}" oninput="state.storageDraft.location=this.value" placeholder="e.g. Shelf 2, left bin"></div>
+      </div>
+      <div style="margin-top:8px;"><label class="small">Notes (optional)</label><input value="${escHtml(d.notes||'')}" oninput="state.storageDraft.notes=this.value"></div>
+      <div style="margin-top:8px;"><label class="small">Photo (optional)</label><br><input type="file" id="storage_photo" accept="image/*"></div>
+      <button style="margin-top:10px;" onclick="addStorageItem()">Add item</button>
+    </div>
+    <div class="card">
+      <div class="flex-between" style="margin-bottom:10px;flex-wrap:wrap;gap:8px;">
+        <h3 style="margin:0;">What's in storage (${visible.length})</h3>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <select onchange="state.storageCategoryFilter=this.value;render();">
+            <option value="all" ${filter==='all'?'selected':''}>All categories</option>
+            ${STORAGE_CATEGORIES.map(c=>`<option value="${c}" ${filter===c?'selected':''}>${c}</option>`).join("")}
+          </select>
+          <label class="small" style="display:flex;align-items:center;gap:4px;"><input type="checkbox" ${showRemoved?'checked':''} onchange="state.storageShowRemoved=this.checked;render();"> Show removed</label>
+        </div>
+      </div>
+      ${visible.length===0 ? `<div class="small">Nothing here yet.</div>` : visible.map(renderStorageItemRow).join("")}
+    </div>
+  `;
 }
 
 // ---- Tech Support tickets — bugs/errors and feature requests from the team,
