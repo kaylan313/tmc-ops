@@ -1780,3 +1780,164 @@ exports.sendWeeklyReportTest = onCall({ timeoutSeconds: 120, memory: "512MiB" },
     throw new HttpsError("internal", String((err && err.message) || err).slice(0, 300));
   }
 });
+
+/**
+ * Meta lead ads webhook: puts every new Facebook/Instagram lead form
+ * submission straight into Lead Organizer (the `leads` collection), with
+ * status "New", and emails the admin notify address (settings/access
+ * .adminNotifyEmail) through the existing Gmail connection.
+ *
+ * How Meta calls it:
+ *  - GET: one-time verification when the callback URL is saved in the Meta
+ *    app's Webhooks settings. Meta sends hub.verify_token, and we echo
+ *    hub.challenge back only if it matches META_VERIFY_TOKEN.
+ *  - POST: a "leadgen" change for the Page. The payload only has the lead
+ *    ID, so we fetch the actual answers from the Graph API with
+ *    META_PAGE_TOKEN (a system user token with leads_retrieval).
+ *
+ * Secrets live in Secret Manager, never in source or .env:
+ *   firebase functions:secrets:set META_VERIFY_TOKEN
+ *   firebase functions:secrets:set META_APP_SECRET
+ *   firebase functions:secrets:set META_PAGE_TOKEN
+ *
+ * Every POST is checked against X-Hub-Signature-256 (HMAC of the raw body
+ * with META_APP_SECRET), so nobody can forge leads into the app by hitting
+ * this public URL. Lead docs use the Meta lead ID as the doc ID, so Meta
+ * retrying a delivery never creates a duplicate.
+ *
+ * Like quickBooksDisconnectWebhook, this must be publicly invocable: after
+ * the first deploy, Cloud Run console → metaleadwebhook → Security →
+ * "Allow public access" (see the org policy note in CLAUDE.md).
+ */
+const { defineSecret } = require("firebase-functions/params");
+const META_VERIFY_TOKEN = defineSecret("META_VERIFY_TOKEN");
+const META_APP_SECRET = defineSecret("META_APP_SECRET");
+const META_PAGE_TOKEN = defineSecret("META_PAGE_TOKEN");
+const META_GRAPH_VERSION = "v25.0";
+
+function metaSignatureValid(req) {
+  const header = req.get("x-hub-signature-256") || "";
+  if (!header.startsWith("sha256=") || !req.rawBody) return false;
+  const expected = crypto.createHmac("sha256", META_APP_SECRET.value()).update(req.rawBody).digest("hex");
+  const given = header.slice("sha256=".length);
+  if (given.length !== expected.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(given, "utf8"), Buffer.from(expected, "utf8"));
+}
+
+// Turns Meta's field_data ([{name, values:[...]}]) into contact fields plus
+// a readable list of every other answer (the custom form questions).
+function parseMetaLeadFields(fieldData) {
+  const out = { name: "", email: "", phone: "", answers: [] };
+  (fieldData || []).forEach((f) => {
+    const key = String(f.name || "").toLowerCase();
+    const value = (f.values || []).join(", ").trim();
+    if (!value) return;
+    if (key === "full_name") out.name = value;
+    else if (key === "first_name") out.name = (value + " " + out.name).trim();
+    else if (key === "last_name") out.name = (out.name + " " + value).trim();
+    else if (key === "email") out.email = value;
+    else if (key === "phone_number" || key === "phone") out.phone = value;
+    else {
+      const label = String(f.name || "").replace(/_/g, " ").replace(/\s+/g, " ").trim();
+      out.answers.push(`${label.charAt(0).toUpperCase()}${label.slice(1)}: ${value}`);
+    }
+  });
+  return out;
+}
+
+async function saveMetaLead(leadId) {
+  const ref = admin.firestore().collection("leads").doc(`meta_${leadId}`);
+  if ((await ref.get()).exists) return; // Meta retried a delivery we already saved
+
+  const fields = "created_time,field_data,ad_name,adset_name,campaign_name,form_id,platform,is_organic";
+  const url = `https://graph.facebook.com/${META_GRAPH_VERSION}/${encodeURIComponent(leadId)}?fields=${fields}`;
+  const resp = await fetch(url, { headers: { Authorization: `Bearer ${META_PAGE_TOKEN.value()}` } });
+  const lead = await resp.json();
+  if (!resp.ok || lead.error) {
+    throw new Error(`Graph API lead fetch failed (${resp.status}): ${JSON.stringify(lead.error || lead).slice(0, 300)}`);
+  }
+
+  const parsed = parseMetaLeadFields(lead.field_data);
+  const source = lead.platform === "ig" ? "Instagram" : "Facebook";
+  const adLine = [lead.campaign_name, lead.adset_name, lead.ad_name].filter(Boolean).join(" / ");
+  const notes = [
+    `Meta lead form${lead.is_organic ? " (organic)" : ""}${adLine ? `, ad: ${adLine}` : ""}.`,
+    ...parsed.answers,
+  ].join("\n");
+  const created = lead.created_time ? new Date(lead.created_time) : new Date();
+
+  await ref.set({
+    id: ref.id,
+    name: parsed.name || parsed.email || "Meta lead",
+    email: parsed.email,
+    phone: parsed.phone,
+    source,
+    status: "New",
+    nextFollowUpDate: "",
+    notes,
+    createdDate: created.toISOString().slice(0, 10),
+    metaLeadId: String(leadId),
+    metaFormId: lead.form_id || "",
+    metaAdName: lead.ad_name || "",
+    importedFrom: "meta-lead-ads",
+  });
+
+  try {
+    const settingsSnap = await admin.firestore().collection("settings").doc("access").get();
+    const notifyTo = settingsSnap.exists ? settingsSnap.data().adminNotifyEmail : "";
+    if (notifyTo) {
+      await sendEmailViaGmail(
+        notifyTo,
+        `New ${source} lead: ${parsed.name || parsed.email || "Meta lead"}`,
+        [
+          `A new lead just came in from your ${source} ad and is in Lead Organizer as New.`,
+          "",
+          `Name: ${parsed.name || "(not given)"}`,
+          `Email: ${parsed.email || "(not given)"}`,
+          `Phone: ${parsed.phone || "(not given)"}`,
+          "",
+          notes,
+        ].join("\n")
+      );
+    }
+  } catch (err) {
+    console.warn("metaLeadWebhook: lead saved but notification email failed:", err);
+  }
+}
+
+exports.metaLeadWebhook = onRequest(
+  { secrets: [META_VERIFY_TOKEN, META_APP_SECRET, META_PAGE_TOKEN], cors: false },
+  async (req, res) => {
+    if (req.method === "GET") {
+      const ok = req.query["hub.mode"] === "subscribe" &&
+        req.query["hub.verify_token"] && req.query["hub.verify_token"] === META_VERIFY_TOKEN.value();
+      if (ok) return res.status(200).send(String(req.query["hub.challenge"] || ""));
+      return res.status(403).send("Forbidden");
+    }
+    if (req.method !== "POST") return res.status(405).send("Method not allowed");
+    if (!metaSignatureValid(req)) {
+      console.warn("metaLeadWebhook: rejected POST with a missing or bad signature");
+      return res.status(401).send("Bad signature");
+    }
+
+    const leadIds = [];
+    ((req.body && req.body.entry) || []).forEach((entry) => {
+      (entry.changes || []).forEach((change) => {
+        if (change.field === "leadgen" && change.value && change.value.leadgen_id) leadIds.push(change.value.leadgen_id);
+      });
+    });
+
+    let failed = false;
+    for (const id of leadIds) {
+      try {
+        await saveMetaLead(id);
+      } catch (err) {
+        failed = true;
+        console.error(`metaLeadWebhook: couldn't save lead ${id}:`, err);
+      }
+    }
+    // A non-200 makes Meta retry later, which is what we want if the Graph
+    // API fetch failed (e.g. a token problem that gets fixed).
+    res.status(failed ? 500 : 200).send(failed ? "Retry" : "OK");
+  }
+);
