@@ -16583,7 +16583,8 @@ function openTaskEditor(taskId, defaultClientId){
   // state.modal.task is the SAME object as the one in state.tasks, so the
   // status select changing it also changes "what's saved" as far as
   // saveTask can tell — remember the status it opened with instead.
-  state.modal = { type:"taskEditor", task, originalStatus: taskId ? task.status : null };
+  state.modal = { type:"taskEditor", task, originalStatus: taskId ? task.status : null,
+    originalClientId: taskId ? (task.clientId || INTERNAL_CLIENT_ID) : null };
   render();
 }
 // Lets whoever opens a task see exactly which clock-ins make up its total —
@@ -17248,6 +17249,21 @@ async function saveTask(taskId, then){
     } catch(err){
       console.warn("Creating the next repeat failed:", err);
       alert("This task was saved, but the next repeat couldn't be created — " + err.message + "\n\nCreate it by hand for now, and tell Kaylan if it keeps happening.");
+    }
+  }
+  // Time entries copy the task's client at clock-in, so fixing a task's
+  // Client after time was logged (e.g. Internal → the real client) used to
+  // leave every hour on the old client. Offer to move that time along with it.
+  const originalClientId = state.modal.originalClientId;
+  const newClientId = payload.clientId || INTERNAL_CLIENT_ID;
+  if(existingTask && originalClientId && originalClientId !== newClientId){
+    const stale = state.timeEntries.filter(e=>e.taskId===taskId && (e.clientId||INTERNAL_CLIENT_ID)!==newClientId);
+    if(stale.length){
+      const nameOf = id => id===INTERNAL_CLIENT_ID ? "Internal / Modern Co." : (state.clients.find(c=>c.id===id)?.name || "the old client");
+      const hrs = stale.reduce((s,e)=>s+entryDurationHours(e),0);
+      if(confirm(`This task has ${formatHoursMinutes(hrs)} clocked into it (${stale.length} time entr${stale.length===1?'y':'ies'}) still counted under ${nameOf(originalClientId)}\n\nMove that time to ${nameOf(newClientId)} too?\n\nOK = move the time (it counts toward ${nameOf(newClientId)}'s hours, in whatever billing period it was logged).\nCancel = change the task only and leave the time where it is.`)){
+        stale.forEach(e=>upsert("timeEntries", e.id, { clientId: newClientId }));
+      }
     }
   }
   upsert("tasks", taskId, payload);
