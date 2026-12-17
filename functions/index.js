@@ -135,6 +135,28 @@ async function uploadHtmlAsDoc(drive, folderId, title, html) {
   return res.data;
 }
 
+// Mirrors the client-side downloadClientContract() in index.html exactly
+// (same markup/CSS) -- contractHtml by itself is only the agreement TERMS;
+// the signed name, date and signature image are stored in separate fields
+// and have to be appended the same way here, or the copy that gets filed
+// to Drive (and then has those fields deleted from Firestore right after)
+// is the only copy left, and it's missing the signature entirely.
+function buildSignedContractHtml(data) {
+  const dateStr = data.contractSignedDate
+    ? new Date(`${data.contractSignedDate}T00:00:00`).toLocaleDateString()
+    : "";
+  return `<!doctype html><html><head><meta charset="UTF-8"><title>${data.name || "Client"} — Signed Service Agreement</title>
+<style>body{font-family:Georgia,serif;max-width:720px;margin:40px auto;padding:0 20px;color:#241a17;line-height:1.5;} .sig-block{margin-top:30px;padding-top:16px;border-top:1px solid #ccc;} img{max-width:280px;display:block;margin-top:8px;}</style>
+</head><body>
+${data.contractHtml}
+<div class="sig-block">
+<p><strong>Signed by:</strong> ${data.contractSignedName || ""}</p>
+<p><strong>Date:</strong> ${dateStr}</p>
+${data.contractSignatureDataUrl ? `<img src="${data.contractSignatureDataUrl}" alt="Signature">` : ""}
+</div>
+</body></html>`;
+}
+
 // For a photo ID or W9 scan -- uploaded as-is (no Doc conversion, unlike
 // uploadHtmlAsDoc above), since these are real images/PDFs, not text meant
 // to be edited. Parses a data: URL directly rather than requiring the
@@ -170,7 +192,7 @@ exports.fileClientContractToDrive = onDocumentUpdated("clients/{clientId}", asyn
       drive,
       folderId,
       `${after.name || "Client"} — Signed Service Agreement — ${dateStr}`,
-      after.contractHtml
+      buildSignedContractHtml(after)
     );
     await event.data.after.ref.update({
       contractHtml: admin.firestore.FieldValue.delete(),
