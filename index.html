@@ -11786,7 +11786,6 @@ function renderFinanceTab(){
     : all;
   const totalCharged = approved.reduce((s,p)=>s+(p.amount||0),0);
   const totalReconciled = approved.filter(p=>p.reconciled).reduce((s,p)=>s+(p.amount||0),0);
-  const totalDeposited = approved.filter(p=>p.reconciled && p.depositedAmount!=null).reduce((s,p)=>s+p.depositedAmount,0);
   const feeVariance = approved.filter(p=>p.reconciled && p.depositedAmount!=null).reduce((s,p)=>s+(p.amount-p.depositedAmount),0);
   const statements = (state.bankStatements||[]).slice().sort((a,b)=> b.uploadedAt < a.uploadedAt ? -1 : 1);
   return `
