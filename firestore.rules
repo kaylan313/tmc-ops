@@ -48,6 +48,10 @@ service cloud.firestore {
     // everyone on the team reads. Same shared-write tradeoff as every other
     // collection in this file (see the top-of-file note).
     match /teamMemos/{document=**} { allow read, write: if request.auth != null; }
+    // Monthly bank statements Heidi uploads for reconciliation (Dec 2026,
+    // Finance tab) — admin/Docs & Billing Lead only in the UI, same
+    // shared-write tradeoff as every other collection in this file.
+    match /bankStatements/{document=**} { allow read, write: if request.auth != null; }
     // Storage unit inventory — any assistant adds what they drop off; Tori
     // (Ops Lead) or admin edits/removes/flags "no more of these." Same
     // shared-write tradeoff as every other collection in this file.

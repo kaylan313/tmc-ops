@@ -563,6 +563,7 @@ let state = {
   cardPurchases: [],
   storageInventory: [],
   storageDraft: {},
+  bankStatements: [],
   teamMemos: [],
   teamMemosLastFetchAt: 0,
   teamMemosFetchInFlight: false,
@@ -6219,14 +6220,15 @@ function renderAppShell(){
         { label:"Work", tabs:[["dashboard","Dashboard"],
           ...(state.settings.ownerAssistantId ? [["myTasks","My Tasks"]] : []),
           ["tmcBrain","TMC Brain"],["clients","Clients"],["kanban","Task Board"],["calendar","Calendar"],["time","Time Tracking"],["vendorTickets","Vendor Requests"],["touchpoints","Touchpoints"],["storageInventory","Storage Inventory"]] },
-        { label:"Money", tabs:[["payroll","Payroll"],["reports","Reports"],["renewals","Renewals"],["renewalsBoard","Renewals Board"],["cardPurchases","Card Purchases"]] },
+        { label:"Money", tabs:[["payroll","Payroll"],["reports","Reports"],["renewals","Renewals"],["renewalsBoard","Renewals Board"],["cardPurchases","Card Purchases"],["finance","Finance"]] },
         { label:"Growth", tabs:[["leads","Lead Organizer"],["vendors","Vendors"],["scorecard","Scorecard"],["content","Content Calendar"]] },
         { label:"Team", tabs:[["onboarding","Onboarding"],["team","Team"],["orgchart","Org Chart"],["goals","Goals"],["techSupport","Tech Support"]] }
       ]
     : canSeeRenewalWork()
     ? [
         { label:"Work", tabs:[["dashboard","Dashboard"],["tmcBrain","TMC Brain"],["clients","Clients"],["kanban","Task Board"],["calendar","Calendar"],["time","Time Tracking"],["vendors","Vendors"],["vendorTickets","Vendor Requests"],["touchpoints","Touchpoints"],["renewalsBoard","Renewals Board"],["storageInventory","Storage Inventory"]] },
-        { label:"Money", tabs:[["payroll","Payroll"],["reports","Reports"],["renewals","Renewals"],["cardPurchases","Card Purchases"]] },
+        { label:"Money", tabs:[["payroll","Payroll"],["reports","Reports"],["renewals","Renewals"],["cardPurchases","Card Purchases"],
+          ...(canManagePayroll() ? [["finance","Finance"]] : [])] },
         { label:"Team", tabs:[["orgchart","Org Chart"],["goals","Goals"],["team","Team"],["onboarding","Onboarding"],["techSupport","Tech Support"]] }
       ]
     : [{ label:null, tabs:[["dashboard","Dashboard"],["tmcBrain","TMC Brain"],["clients","Clients"],["kanban","Task Board"],["calendar","Calendar"],["time","Time Tracking"],["vendors","Vendors"],["vendorTickets","Vendor Requests"],["storageInventory","Storage Inventory"],
@@ -6291,6 +6293,7 @@ function renderMain(){
     case "vendorTickets": return renderVendorTicketsTab();
     case "touchpoints": return canSeeRenewalWork() ? renderTouchpointsTab() : "";
     case "cardPurchases": return canSeeRenewalWork() ? renderCardPurchasesTab() : "";
+    case "finance": return canManageCards() ? renderFinanceTab() : "";
     case "storageInventory": return (state.role==="admin" || state.role==="team") ? renderStorageInventoryTab() : "";
     case "calendar": return (state.role==="admin" || state.role==="team") ? renderCalendarTab() : "";
     case "goals": return (state.role==="admin" || state.role==="team") ? renderGoalsTab() : "";
@@ -11695,6 +11698,154 @@ async function submitRemoveCard(){
     cardModalError(cardErrorText(e));
   }
 }
+
+// ---- Finance tab (Dec 2026) — Heidi's monthly bank-statement
+// reconciliation against every CardPointe charge, plus the full
+// transaction ledger. Admin + Docs & Billing Lead only (canManageCards()),
+// same gate as the card actions above. This covers the INCOME side only
+// (CardPointe charges) — it does NOT replace the Scorecard tab's
+// Income/Expenses/Payroll/Gross Profit numbers, which come from
+// QuickBooks' full Profit & Loss (every expense account: rent, software,
+// insurance, payroll, etc., not just card deposits). Keep QuickBooks
+// connected until there's a real replacement for THAT side too.
+let bankStatementsSubscribed = false;
+function ensureBankStatementsSubscribed(){
+  if(bankStatementsSubscribed || !FIREBASE_AVAILABLE) return;
+  bankStatementsSubscribed = true;
+  subscribe("bankStatements", items=>{ state.bankStatements = items; if(!state.modal) render(); });
+}
+// Every CardPointe charge across every client, flattened into one list —
+// client.payments is the only place these live today, one array per client.
+function allCardPayments(){
+  const rows = [];
+  state.clients.forEach(c=>{
+    if(c.id===INTERNAL_CLIENT_ID) return;
+    (c.payments||[]).filter(p=>p.provider==="cardpointe").forEach(p=>{
+      rows.push({ ...p, clientId:c.id, clientName:c.name });
+    });
+  });
+  return rows.sort((a,b)=> b.processedAt < a.processedAt ? -1 : 1);
+}
+async function uploadBankStatement(){
+  const input = document.getElementById("bankstmt_file");
+  const file = input && input.files && input.files[0];
+  const label = (document.getElementById("bankstmt_label")||{}).value || "";
+  if(!file){ alert("Pick a statement file first."); return; }
+  if(!label.trim()){ alert("Give the statement a label, e.g. \"December 2026\"."); return; }
+  let fileDataUrl, fileType;
+  try{
+    if(file.type.startsWith("image/")){
+      fileDataUrl = await readAndCompressImage(file, 1800, 0.8);
+      fileType = "image";
+    } else {
+      if(file.size > MAX_ATTACHMENT_BYTES){ alert(`That file is too big (${Math.round(file.size/1000)}KB). Try a smaller export or split it up.`); return; }
+      fileDataUrl = await readFileAsDataURL(file);
+      fileType = "other";
+    }
+  }catch(e){ console.warn("Bank statement read failed:", e); alert("Couldn't read that file."); return; }
+  const id = newId("bankstmt");
+  const actor = cardActorName();
+  const saved = await upsert("bankStatements", id, {
+    label: label.trim(), fileDataUrl, fileType, fileName: file.name||"",
+    uploadedAt: new Date().toISOString(), uploadedBy: actor
+  });
+  if(saved){
+    input.value = "";
+    document.getElementById("bankstmt_label").value = "";
+    render();
+  }
+}
+function removeBankStatement(id){
+  if(!confirm("Delete this statement? Any charges already reconciled against it stay marked reconciled — this only removes the file.")) return;
+  remove("bankStatements", id);
+}
+// Reconciling lives on the payment record itself, inside that client's
+// payments array (there's no separate "ledger" collection — this just
+// updates the one entry in place, matching how every other per-payment
+// field already works).
+function reconcilePayment(clientId, paymentId, statementId, depositedAmount){
+  const client = state.clients.find(c=>c.id===clientId);
+  if(!client) return;
+  const payments = (client.payments||[]).map(p=> p.id!==paymentId ? p : {
+    ...p,
+    reconciled: !!statementId,
+    reconciledStatementId: statementId||null,
+    reconciledAt: statementId ? new Date().toISOString() : null,
+    reconciledBy: statementId ? cardActorName() : null,
+    depositedAmount: statementId ? (depositedAmount||null) : null
+  });
+  upsert("clients", clientId, { payments });
+}
+function renderFinanceTab(){
+  ensureBankStatementsSubscribed();
+  const filter = state.financeFilter || "all";
+  const all = allCardPayments();
+  const approved = all.filter(p=>p.status==="succeeded");
+  const visible = filter==="reconciled" ? approved.filter(p=>p.reconciled)
+    : filter==="unreconciled" ? approved.filter(p=>!p.reconciled)
+    : all;
+  const totalCharged = approved.reduce((s,p)=>s+(p.amount||0),0);
+  const totalReconciled = approved.filter(p=>p.reconciled).reduce((s,p)=>s+(p.amount||0),0);
+  const totalDeposited = approved.filter(p=>p.reconciled && p.depositedAmount!=null).reduce((s,p)=>s+p.depositedAmount,0);
+  const feeVariance = approved.filter(p=>p.reconciled && p.depositedAmount!=null).reduce((s,p)=>s+(p.amount-p.depositedAmount),0);
+  const statements = (state.bankStatements||[]).slice().sort((a,b)=> b.uploadedAt < a.uploadedAt ? -1 : 1);
+  return `
+    <h2>Finance</h2>
+    <div class="small" style="margin-bottom:14px;">Every CardPointe charge in one place, reconciled monthly against the bank statement. This covers card payments only — Income/Expenses/Payroll on the Scorecard tab still comes from QuickBooks.</div>
+    <div class="stat-row">
+      <div class="stat-tile"><div class="stat-label">Total charged (approved)</div><div class="stat-value">$${totalCharged.toFixed(2)}</div></div>
+      <div class="stat-tile ${totalCharged-totalReconciled>0?'status-warn':''}"><div class="stat-label">Not yet reconciled</div><div class="stat-value">$${(totalCharged-totalReconciled).toFixed(2)}</div></div>
+      <div class="stat-tile"><div class="stat-label">Processing fees to date</div><div class="stat-value">$${feeVariance.toFixed(2)}</div></div>
+    </div>
+    <div class="card">
+      <h3>Bank statements</h3>
+      <div class="small" style="margin-bottom:8px;">Upload each month's statement here for reference, then mark charges below as reconciled against it.</div>
+      ${statements.length ? statements.map(s=>`
+        <div class="list-item">
+          <div><a href="${s.fileDataUrl}" download="${escHtml(s.fileName||s.label)}">${escHtml(s.label)}</a><span class="small"> — uploaded ${new Date(s.uploadedAt).toLocaleDateString()} by ${escHtml(s.uploadedBy||'')}</span></div>
+          <button class="danger" style="padding:2px 8px;" onclick="removeBankStatement('${s.id}')">Remove</button>
+        </div>`).join("") : `<div class="small">No statements uploaded yet.</div>`}
+      <div style="margin-top:10px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+        <input id="bankstmt_label" placeholder="e.g. December 2026" style="max-width:180px;">
+        <input type="file" id="bankstmt_file" accept="image/*,.pdf,.csv">
+        <button class="secondary" onclick="uploadBankStatement()">Upload</button>
+      </div>
+    </div>
+    <div class="card">
+      <div class="flex-between" style="margin-bottom:10px;">
+        <h3 style="margin:0;">Transaction ledger</h3>
+        <select onchange="state.financeFilter=this.value;render();">
+          <option value="all" ${filter==='all'?'selected':''}>All transactions</option>
+          <option value="unreconciled" ${filter==='unreconciled'?'selected':''}>Approved, not reconciled</option>
+          <option value="reconciled" ${filter==='reconciled'?'selected':''}>Reconciled</option>
+        </select>
+      </div>
+      ${visible.length===0 ? `<div class="small">Nothing here yet.</div>` : `
+      <div class="table-scroll"><table class="data-table">
+        <thead><tr><th>Date</th><th>Client</th><th>Description</th><th>Amount</th><th>Status</th><th>Reconcile</th></tr></thead>
+        <tbody>
+          ${visible.map(p=>`
+          <tr>
+            <td>${new Date(p.processedAt).toLocaleDateString()}</td>
+            <td>${escHtml(p.clientName||'')}</td>
+            <td>${escHtml(p.description||'')}<div class="small">${escHtml(p.card||'')}</div></td>
+            <td>$${Number(p.amount).toFixed(2)}${p.reconciled && p.depositedAmount!=null ? `<div class="small">deposited $${Number(p.depositedAmount).toFixed(2)}</div>` : ''}</td>
+            <td>${paymentStatusBadge(p)}</td>
+            <td>${p.status!=="succeeded" ? '—' : `
+              <select id="fin_stmt_${p.id}" onchange="document.getElementById('fin_dep_${p.id}').style.display=this.value?'inline-block':'none';" style="max-width:140px;">
+                <option value="">${p.reconciled?'Un-reconcile':'Not reconciled'}</option>
+                ${statements.map(s=>`<option value="${s.id}" ${p.reconciledStatementId===s.id?'selected':''}>${escHtml(s.label)}</option>`).join("")}
+              </select>
+              <input id="fin_dep_${p.id}" type="number" step="0.01" placeholder="deposited $" value="${p.depositedAmount!=null?p.depositedAmount:''}" style="max-width:100px;display:${p.reconciled?'inline-block':'none'};">
+              <button class="secondary" style="padding:2px 8px;" onclick="reconcilePayment('${p.clientId}','${p.id}',document.getElementById('fin_stmt_${p.id}').value,parseFloat(document.getElementById('fin_dep_${p.id}').value)||null)">Save</button>
+            `}</td>
+          </tr>`).join("")}
+        </tbody>
+      </table></div>`}
+    </div>
+  `;
+}
+
 function renderReferralStatus(client){
   const status = referralPayoutStatus(client);
   if(!status) return `<div class="small" style="margin-top:8px;">Referring assistant not found.</div>`;
