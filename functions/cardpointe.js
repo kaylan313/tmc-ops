@@ -13,7 +13,11 @@
 //      copy (brand, last 4, expiry).
 //   3. chargeClientCard charges that stored profile (auth + capture in one
 //      call) and logs the result on the client's payments list, approved or
-//      declined.
+//      declined. On an approved charge only, it also emails the client a
+//      plain-text receipt (sendPaymentReceipt) through the same shared
+//      Gmail connection (support@themodernconcierge.co) functions/index.js
+//      uses for its own notifications -- duplicated here rather than
+//      shared, see the comment above GMAIL_CLIENT_ID below for why.
 //   4. removeCardOnFile deletes the profile at CardPointe and clears it here.
 //
 // WHY A BILLING PIN: the app still signs every visitor in anonymously (see
@@ -42,6 +46,7 @@ const crypto = require("crypto");
 const { onCall, HttpsError } = require("firebase-functions/v2/https");
 const { defineString, defineSecret } = require("firebase-functions/params");
 const admin = require("firebase-admin");
+const { google } = require("googleapis");
 
 const CARDPOINTE_MERCHANT_ID = defineString("CARDPOINTE_MERCHANT_ID", { default: "" });
 const CARDPOINTE_SITE = defineString("CARDPOINTE_SITE", { default: "" });
@@ -49,6 +54,112 @@ const CARDPOINTE_API_USER = defineSecret("CARDPOINTE_API_USER");
 const CARDPOINTE_API_PASSWORD = defineSecret("CARDPOINTE_API_PASSWORD");
 const BILLING_PIN = defineSecret("BILLING_PIN");
 const SECRETS = [CARDPOINTE_API_USER, CARDPOINTE_API_PASSWORD, BILLING_PIN];
+
+// Same shared Gmail connection (support@themodernconcierge.co) and the same
+// QB_TOKEN_ENCRYPTION_KEY used to decrypt its stored refresh token as
+// functions/index.js's sendEmailViaGmail — defineString reads params by
+// name project-wide, so this is the exact same value, not a second secret.
+// Duplicated rather than imported from index.js to avoid a circular
+// require (index.js already requires this file) and to keep this file's
+// existing self-contained style (it already defines its own CardPointe
+// params rather than sharing a config module).
+const GMAIL_CLIENT_ID = defineString("GMAIL_CLIENT_ID", { default: "" });
+const GMAIL_CLIENT_SECRET = defineString("GMAIL_CLIENT_SECRET", { default: "" });
+const GMAIL_REDIRECT_URI = defineString("GMAIL_REDIRECT_URI", { default: "https://us-central1-modern-co-dashboard.cloudfunctions.net/gmailOAuthCallback" });
+const QB_TOKEN_ENCRYPTION_KEY = defineString("QB_TOKEN_ENCRYPTION_KEY", { default: "" });
+function encryptSecret(plaintext) {
+  const key = Buffer.from(QB_TOKEN_ENCRYPTION_KEY.value(), "base64");
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  const encrypted = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  return Buffer.concat([iv, authTag, encrypted]).toString("base64");
+}
+function decryptSecret(encoded) {
+  const key = Buffer.from(QB_TOKEN_ENCRYPTION_KEY.value(), "base64");
+  const data = Buffer.from(encoded, "base64");
+  const iv = data.subarray(0, 12);
+  const authTag = data.subarray(12, 28);
+  const encrypted = data.subarray(28);
+  const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+  decipher.setAuthTag(authTag);
+  return Buffer.concat([decipher.update(encrypted), decipher.final()]).toString("utf8");
+}
+async function getValidGmailOAuth2Client() {
+  const tokenRef = admin.firestore().collection("gmailTokens").doc("main");
+  const tokenDoc = await tokenRef.get();
+  if (!tokenDoc.exists) return null;
+  const data = tokenDoc.data();
+  const oauth2Client = new google.auth.OAuth2(GMAIL_CLIENT_ID.value(), GMAIL_CLIENT_SECRET.value(), GMAIL_REDIRECT_URI.value());
+  oauth2Client.setCredentials({
+    refresh_token: decryptSecret(data.refreshToken),
+    access_token: data.accessToken ? decryptSecret(data.accessToken) : undefined,
+    expiry_date: data.accessTokenExpiresAt || undefined,
+  });
+  // Fires whenever the library refreshes the access token -- persist it
+  // back so the next receipt doesn't have to hit the refresh endpoint
+  // again. Fire-and-forget: a failure here just costs one extra refresh
+  // call next time, not a failed send.
+  oauth2Client.on("tokens", (tokens) => {
+    const update = {};
+    if (tokens.access_token) update.accessToken = encryptSecret(tokens.access_token);
+    if (tokens.expiry_date) update.accessTokenExpiresAt = tokens.expiry_date;
+    if (tokens.refresh_token) update.refreshToken = encryptSecret(tokens.refresh_token);
+    if (Object.keys(update).length) {
+      tokenRef.set(update, { merge: true }).catch((e) => console.warn("Failed to persist refreshed Gmail token:", e));
+    }
+  });
+  return oauth2Client;
+}
+function encodeMimeHeader(text) {
+  return `=?UTF-8?B?${Buffer.from(String(text || ""), "utf8").toString("base64")}?=`;
+}
+function buildRawEmail(to, subject, bodyText) {
+  const message = [`To: ${to}`, `Subject: ${encodeMimeHeader(subject)}`, "Content-Type: text/plain; charset=utf-8", "", bodyText].join("\r\n");
+  return Buffer.from(message).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+// Never throws -- a failed/unconfigured email shouldn't break a charge that
+// already succeeded. Returns true/false purely for logging.
+async function sendEmailViaGmail(to, subject, bodyText) {
+  if (!to) return false;
+  let oauth2Client;
+  try {
+    oauth2Client = await getValidGmailOAuth2Client();
+  } catch (err) {
+    console.error("cardpointe sendEmailViaGmail: couldn't load Gmail credentials:", err);
+    return false;
+  }
+  if (!oauth2Client) return false;
+  try {
+    const gmail = google.gmail({ version: "v1", auth: oauth2Client });
+    await gmail.users.messages.send({ userId: "me", requestBody: { raw: buildRawEmail(to, subject, bodyText) } });
+    return true;
+  } catch (err) {
+    console.error("cardpointe sendEmailViaGmail failed for", to, err);
+    return false;
+  }
+}
+async function sendPaymentReceipt(client, payment) {
+  if (!client || !client.email) return;
+  const dateStr = new Date(payment.processedAt).toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" });
+  const body = [
+    `Hi ${client.name || "there"},`,
+    "",
+    `Thank you for your payment. Here's your receipt:`,
+    "",
+    `Amount: $${payment.amount.toFixed(2)}`,
+    `Date: ${dateStr}`,
+    `Description: ${payment.description || "Payment"}`,
+    `Payment method: ${payment.card}`,
+    "",
+    "Questions about this charge? Just reply to this email or reach us at support@themodernconcierge.co.",
+    "",
+    "Thank you,",
+    "The Modern Concierge",
+  ].join("\n");
+  const sent = await sendEmailViaGmail(client.email, "Payment Receipt — The Modern Concierge", body);
+  console.log(`sendPaymentReceipt: ${client.name || client.email} -> ${sent ? "sent" : "not sent"}`);
+}
 
 const NOT_SET = ["", "not-set-yet", "none", "placeholder"];
 function secretValue(s) {
@@ -325,6 +436,9 @@ exports.chargeClientCard = onCall({ secrets: SECRETS, timeoutSeconds: 120 }, asy
     ...(approved ? { "cardOnFile.lastChargedAt": payment.processedAt } : {}),
   });
   await attemptRef.update({ status: payment.status, retref: payment.providerTxnId });
+  // Only on an actual approved charge -- a receipt for a declined or
+  // undecided ("check") charge would be actively wrong to send.
+  if (approved) await sendPaymentReceipt(clientSnap.data(), payment);
   return { ok: approved, payment };
 });
 

@@ -6,7 +6,7 @@ Checked in preview mode only (`index.html?preview`). It has **not** run against 
 ## What it does
 Each client's **Payment Setup** section gets a Card on file area. Admin and the Docs & Billing Lead (Heidi) can:
 - **Add / Replace card.** The card is typed into CardPointe's own secure form (an iframe). CardPointe runs a $0 check and saves the card as a profile. TMC Ops keeps only the brand, last 4 and expiry.
-- **Charge card.** Pick an amount, type (recurring or one-time) and description. Approved and declined charges are both logged in the client's payment list.
+- **Charge card.** Pick an amount, type (recurring or one-time) and description. Approved and declined charges are both logged in the client's payment list. On an approved charge, the client also gets a plain-text receipt by email (from support@themodernconcierge.co, via the same shared Gmail connection used elsewhere in the app) — added Dec 2026.
 - **Remove card.** The card is deleted at CardPointe. Payment history stays.
 
 Every card action asks for the **billing PIN**.
@@ -39,5 +39,5 @@ The app still signs every visitor in anonymously, and `settings/access` (with th
 ## Notes
 - Double charges are blocked. Each charge window has a one-time id, so clicking twice or retrying can't charge twice. If CardPointe doesn't give a clear answer, the server asks CardPointe about that order before giving up and marks it **"Check CardPointe."**
 - The CardPointe profile ids live in `cardProfiles/{clientId}`. The database rules block browsers from reading or writing it, so nobody can swap which card gets charged.
-- Charges don't go into QuickBooks yet. Keep doing the QuickBooks sales receipt by hand for now.
-- Still to do: an automatic monthly charge on the renewal date, a link clients can use to enter their own card, refunds, and sending payments to QuickBooks.
+- The client gets an emailed receipt automatically on an approved charge, but nothing is created in QuickBooks itself yet — still mark the sales receipt by hand there for the accounting record.
+- Still to do: an automatic monthly charge on the renewal date, a link clients can use to enter their own card, refunds, ACH/bank-account support (cards only right now), and creating the actual sales receipt record in QuickBooks (not just emailing the client).
