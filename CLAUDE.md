@@ -224,3 +224,11 @@ When working with Kaylan: no restrictions beyond the rest of this file.
 - POSTs are rejected unless `X-Hub-Signature-256` matches the raw body HMAC with the app secret. Doc ID is the Meta lead ID, so retries don't duplicate. Returns 500 when a Graph fetch fails so Meta retries.
 - After first deploy: Cloud Run → `metaleadwebhook` → Security → Allow public access (org policy, same as the QuickBooks webhook). The callback URL for Meta is the function's URL.
 - Meta side: app with Webhooks (Page object, `leadgen` field), Page subscribed via `POST /{page-id}/subscribed_apps?subscribed_fields=leadgen`, app allowed in Business Settings → Integrations → Leads Access, app in Live mode. Test with developers.facebook.com/tools/lead-ads-testing.
+
+## Card payments: CardPointe via Sprocket (Dec 2026)
+
+- `functions/cardpointe.js`: `getCardpointeStatus`, `saveCardOnFile` ($0 check + CardPointe profile), `chargeClientCard` (auth+capture, one-time `requestId` = `orderid`, double-charge guard in `paymentAttempts`), `removeCardOnFile`. UI: `renderCardOnFileBlock` / `renderCardActionModal` in index.html (client Payment Setup section), buttons for `canManageCards()` (= admin or Docs & Billing Lead).
+- Card numbers only go into CardPointe's hosted iFrame tokenizer. The app gets a token and never stores card numbers. Profile ids live in `cardProfiles/{clientId}` (rules-denied); the client doc keeps only a display copy (`cardOnFile`: brand, last4, expiry) plus `payments`.
+- **Every card action needs `BILLING_PIN` (server secret).** The anonymous sign-in means the server can't trust the caller's role (see Security → Known remaining gap). Lockouts are tracked in `billingPinAttempts`. Replace it with a role check once per-role login exists.
+- Settings: params `CARDPOINTE_MERCHANT_ID` and `CARDPOINTE_SITE` (`fts-uat` = test); secrets `CARDPOINTE_API_USER`, `CARDPOINTE_API_PASSWORD` and `BILLING_PIN`. A secret set to `not-set-yet` = not connected. Setup steps are in `HANDOFF-card-payments.md`.
+- Known gap: `clients` is writable from any session, so a `payments` row in the app isn't proof of payment. The CardPointe dashboard is the record of truth.
