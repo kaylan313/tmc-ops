@@ -15604,22 +15604,23 @@ function saveOrgChartRows(rows){
   upsert("settings","access", { orgChartRows: rows });
   render();
 }
-// Org chart editing is admin or Tori (Ops Lead, she handles it) — same
-// canLogOutreach() reuse as everywhere else that flag covers. The render
-// side already hides every edit control for anyone else; these are the
-// matching write-path guards (defense in depth, same pattern as
-// logTouchpointContact/updateRenewalHandoffStep elsewhere in this file).
+// Org chart editing is admin, Tori (Ops Lead), or Heidi (Docs & Billing
+// Lead) — canSeeRenewalWork() reuse, same as everywhere else that flag
+// covers. The render side already hides every edit control for anyone
+// else; these are the matching write-path guards (defense in depth, same
+// pattern as logTouchpointContact/updateRenewalHandoffStep elsewhere in
+// this file).
 function addOrgChartRow(){
-  if(!canLogOutreach()) return;
+  if(!canSeeRenewalWork()) return;
   saveOrgChartRows([...getOrgChartRows(), { id:newId("ocrow"), seats:[] }]);
 }
 function removeOrgChartRow(rowId){
-  if(!canLogOutreach()) return;
+  if(!canSeeRenewalWork()) return;
   if(!confirm("Delete this whole row and every seat in it?")) return;
   saveOrgChartRows(getOrgChartRows().filter(r=>r.id!==rowId));
 }
 function moveOrgChartRow(rowId, dir){
-  if(!canLogOutreach()) return;
+  if(!canSeeRenewalWork()) return;
   const rows = getOrgChartRows().slice();
   const i = rows.findIndex(r=>r.id===rowId);
   const j = i+dir;
@@ -15628,19 +15629,19 @@ function moveOrgChartRow(rowId, dir){
   saveOrgChartRows(rows);
 }
 function addOrgChartSeat(rowId){
-  if(!canLogOutreach()) return;
+  if(!canSeeRenewalWork()) return;
   const seat = { id:newId("ocseat"), title:"Role", name:"Name", assistantId:null, dept:"ops", tag:"none", resp:[], flag:"" };
   const rows = getOrgChartRows().map(r=>r.id===rowId ? { ...r, seats:[...r.seats, seat] } : r);
   saveOrgChartRows(rows);
   openOrgChartSeatEditor(rowId, seat.id);
 }
 function removeOrgChartSeat(rowId, seatId){
-  if(!canLogOutreach()) return;
+  if(!canSeeRenewalWork()) return;
   const rows = getOrgChartRows().map(r=>r.id===rowId ? { ...r, seats:r.seats.filter(s=>s.id!==seatId) } : r);
   saveOrgChartRows(rows);
 }
 function openOrgChartSeatEditor(rowId, seatId){
-  if(!canLogOutreach()) return;
+  if(!canSeeRenewalWork()) return;
   const row = getOrgChartRows().find(r=>r.id===rowId);
   const seat = row ? row.seats.find(s=>s.id===seatId) : null;
   if(!seat) return;
@@ -15686,7 +15687,7 @@ function seatCapacityStats(seat){
   return { perClient, totalWeek, totalPeriod: totalWeek*2, totalMonth: totalWeek*(365.25/12/7) };
 }
 function saveOrgChartSeatModal(rowId, seatId){
-  if(!canLogOutreach()) return;
+  if(!canSeeRenewalWork()) return;
   const seat = state.modal.seat;
   const title = (seat.title||"").trim();
   const name = (seat.name||"").trim();
@@ -15709,7 +15710,7 @@ function ocDragStart(e, rowId, seatId){
   e.dataTransfer.effectAllowed = "move";
 }
 function ocMoveSeat(fromRowId, seatId, toRowId, beforeSeatId){
-  if(!canLogOutreach()) return;
+  if(!canSeeRenewalWork()) return;
   const rows = getOrgChartRows().map(r=>({ ...r, seats:[...r.seats] }));
   const fromRow = rows.find(r=>r.id===fromRowId);
   const idx = fromRow.seats.findIndex(s=>s.id===seatId);
@@ -15737,7 +15738,7 @@ function ocDropOnRow(e, targetRowId){
 }
 function renderOrgChart(){
   const rows = getOrgChartRows();
-  const canEdit = canLogOutreach(); // admin or Tori (Ops Lead) — she handles the org chart
+  const canEdit = canSeeRenewalWork(); // admin, Tori (Ops Lead), or Heidi (Docs & Billing Lead)
   return `
     <div class="flex-between"><h2>Org Chart</h2>${canEdit ? `<button onclick="addOrgChartRow()">+ Add row</button>` : ""}</div>
     <div class="small" style="margin:-6px 0 14px;">${canEdit ? `Your team's structure, built to edit — drag a seat to move it, or click Edit to change its role, name, department color, tag, clients, or notes. Add a row when a new tier (like team leads) forms.` : `Your team's structure.`}</div>
