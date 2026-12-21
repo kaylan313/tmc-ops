@@ -453,6 +453,39 @@ const INTERNAL_CLIENT_ID = "internal";
 // existed before markets were tracked — new markets get added here as they
 // open rather than needing a schema change.
 const MARKETS = ["Lafayette","Baton Rouge","Denver","Virtual"];
+// Market partners (Livia/Denver, Dec 2026) run their own market's clients
+// day to day — Kaylan takes a cut of the client's monthly package price
+// instead of paying them hourly/flat like regular staff; the partner keeps
+// the rest. The cut is bigger when Kaylan herself found the client (she
+// did the work of landing them) and smaller when the client came in on
+// their own or through the partner's own outreach. See client.leadSource,
+// companySharePctForClient(), and partnerMonthlyPayout() below.
+const PARTNER_COMPANY_SHARE = { organic: 0.15, kaylan: 0.30 };
+const PARTNER_LEAD_SOURCE_LABELS = { organic:"Organic / partner's own outreach", kaylan:"Kaylan-sourced" };
+function companySharePctForClient(client){
+  return (PARTNER_COMPANY_SHARE[client.leadSource] ?? PARTNER_COMPANY_SHARE.organic) * 100;
+}
+// What a market-partner client actually owes each month: the company's cut
+// off the top, the partner's cut is whatever's left. Based on the package
+// price (not actual hours billed/overage) — paid out monthly regardless of
+// hours used, same as any other recurring membership price.
+function partnerMonthlyPayout(client){
+  const price = client.packagePrice || 0;
+  return price * (1 - companySharePctForClient(client)/100);
+}
+function partnerClientsFor(assistant){
+  return state.clients.filter(c=>c.id!==INTERNAL_CLIENT_ID && (!c.clientStatus||c.clientStatus==="active") && (c.market||"Lafayette")===(assistant.market||"Lafayette"));
+}
+// Payout is just a log, same lightweight "mark paid" pattern as the
+// referral payouts elsewhere — one entry per month, paid on the 1st.
+function partnerPayoutPaidForMonth(assistant, monthKey){
+  return (assistant.partnerPayoutsPaid||[]).some(p=>p.month===monthKey);
+}
+function markPartnerPayoutPaid(assistantId, monthKey, amount){
+  const assistant = state.settings.assistants.find(a=>a.id===assistantId);
+  if(!assistant || partnerPayoutPaidForMonth(assistant, monthKey)) return;
+  updateAssistantField(assistantId, "partnerPayoutsPaid", [...(assistant.partnerPayoutsPaid||[]), { month:monthKey, amount, paidAt:new Date().toISOString() }]);
+}
 // "Pending approval" vs "Needs Client Review" run in OPPOSITE directions —
 // easy to confuse, so spelled out here: "Pending approval" is a CLIENT's
 // own request waiting on an ASSISTANT to accept/decline it (see
@@ -3995,7 +4028,7 @@ function renderTouchpointRow(client, t){
   const phase = t.status==="open" ? touchpointPhase(t.dueDate) : null;
   const contactStatus = touchpointContactStatus(t);
   const statusColor = contactStatus==="noResponse" ? 'var(--danger)' : contactStatus==="reached" ? 'var(--ok)' : contactStatus==="complete" ? '#8a7a72' : 'var(--warn)';
-  const canAct = t.status==="open" && canLogOutreach();
+  const canAct = t.status==="open" && canLogOutreachFor(client);
   const mainAssistant = state.settings.assistants.find(a=>a.id===mainAssistantId(client));
   return `<div class="list-item" style="flex-direction:column;align-items:stretch;gap:6px;">
     <div class="flex-between" style="align-items:flex-start;">
@@ -4007,7 +4040,7 @@ function renderTouchpointRow(client, t){
       </div>
       <span class="badge" style="background:${statusColor};margin:0;white-space:nowrap;">${CONTACT_STATUS_LABELS[contactStatus]}</span>
     </div>
-    ${(t.contactLog||[]).length ? `<div class="small" style="color:#8a7a72;display:flex;flex-direction:column;gap:2px;">${t.contactLog.map(e=>`<div>${formatContactLogLine(e)}${canLogOutreach() ? ` · <a href="#" onclick="event.stopPropagation();editTouchpointContactNote('${client.id}','${t.id}','${e.id}');return false;">Edit</a> · <a href="#" style="color:var(--danger);" onclick="event.stopPropagation();deleteTouchpointContactEntry('${client.id}','${t.id}','${e.id}');return false;">Delete</a>` : ""}</div>`).join("")}</div>` : ""}
+    ${(t.contactLog||[]).length ? `<div class="small" style="color:#8a7a72;display:flex;flex-direction:column;gap:2px;">${t.contactLog.map(e=>`<div>${formatContactLogLine(e)}${canLogOutreachFor(client) ? ` · <a href="#" onclick="event.stopPropagation();editTouchpointContactNote('${client.id}','${t.id}','${e.id}');return false;">Edit</a> · <a href="#" style="color:var(--danger);" onclick="event.stopPropagation();deleteTouchpointContactEntry('${client.id}','${t.id}','${e.id}');return false;">Delete</a>` : ""}</div>`).join("")}</div>` : ""}
     ${t.renewalDecision ? `<div class="small" style="font-weight:600;">Renewal: ${t.renewalDecision==='renewing'?'Renewing → '+TOUCHPOINT_STAGE_LABELS[t.renewalContractType]:t.renewalDecision==='notRenewing'?'Not renewing — '+escHtml(t.renewalNotRenewingReason||''):'Undecided — follow up '+parseYMD(t.renewalFollowUpDate).toLocaleDateString()}</div>` : ""}
     ${t.renewal ? `<a href="#" class="small" onclick="event.stopPropagation();setTab('renewalsBoard');return false;">See full renewal pipeline →</a>` : ""}
     ${canAct ? `
@@ -4089,10 +4122,35 @@ function canManagePayroll(){
 function canSeeRenewalWork(){
   return canLogOutreach() || canManageRenewalContracts();
 }
+// Market partner (Dec 2026, Livia/Denver): runs her own market's clients
+// day to day, so she gets admin-level client management (package/pricing,
+// touchpoints, outreach) scoped to that one market — but never contracts,
+// invoices, or payments, which stay with Heidi/admin regardless of market,
+// and never any other market's clients, payroll, or company-wide tabs.
+// Reuses the assistant's own `market` field (same one every assistant
+// already has) rather than a separate field, since "the market she runs"
+// and "the market she's based in" are the same thing for a partner.
+function isMarketPartner(){
+  return state.role==="team" && !!(state.currentAssistant && state.currentAssistant.isMarketPartner);
+}
+function partnerMarket(){
+  return state.currentAssistant ? (state.currentAssistant.market||"Lafayette") : null;
+}
+function canManageAsMarketPartner(client){
+  return isMarketPartner() && !!client && client.id!==INTERNAL_CLIENT_ID && (client.market||"Lafayette")===partnerMarket();
+}
+// Outreach/touchpoint actions (log contact, mark complete, record a
+// renewal decision) are client-relationship work, not billing — a market
+// partner does this herself for her own clients. The renewal CONTRACT
+// itself (updateRenewalHandoffStep, canManageRenewalContracts) is
+// deliberately NOT extended here — Heidi still sends every contract.
+function canLogOutreachFor(client){
+  return canLogOutreach() || canManageAsMarketPartner(client);
+}
 function logTouchpointContact(clientId, touchpointId, method){
-  if(!canLogOutreach()){ alert("Only the Operations Lead (or admin) can log outreach."); return; }
   const client = state.clients.find(c=>c.id===clientId);
   if(!client) return;
+  if(!canLogOutreachFor(client)){ alert("Only the Operations Lead (or admin) can log outreach."); return; }
   const note = (prompt(CONTACT_METHOD_LABELS[method] + " — any notes? (optional)", "") || "").trim();
   const entry = { id:newId("contact"), method, at:new Date().toISOString(), note, by:actingPersonName() };
   const touchpoints = client.touchpoints.map(t=> t.id===touchpointId ? { ...t, contactLog:[...(t.contactLog||[]), entry] } : t);
@@ -4103,8 +4161,8 @@ function logTouchpointContact(clientId, touchpointId, method){
 // touchpoints: a mistake logged right before marking complete still needs
 // fixing after the fact.
 function editTouchpointContactNote(clientId, touchpointId, entryId){
-  if(!canLogOutreach()){ alert("Only the Operations Lead (or admin) can edit this."); return; }
   const client = state.clients.find(c=>c.id===clientId);
+  if(!canLogOutreachFor(client)){ alert("Only the Operations Lead (or admin) can edit this."); return; }
   const t = client && client.touchpoints.find(x=>x.id===touchpointId);
   const entry = t && (t.contactLog||[]).find(e=>e.id===entryId);
   if(!entry) return;
@@ -4114,9 +4172,9 @@ function editTouchpointContactNote(clientId, touchpointId, entryId){
   upsert("clients", clientId, { touchpoints });
 }
 function deleteTouchpointContactEntry(clientId, touchpointId, entryId){
-  if(!canLogOutreach()){ alert("Only the Operations Lead (or admin) can delete this."); return; }
-  if(!confirm("Delete this logged contact attempt? This can't be undone.")) return;
   const client = state.clients.find(c=>c.id===clientId);
+  if(!canLogOutreachFor(client)){ alert("Only the Operations Lead (or admin) can delete this."); return; }
+  if(!confirm("Delete this logged contact attempt? This can't be undone.")) return;
   const t = client && client.touchpoints.find(x=>x.id===touchpointId);
   if(!t) return;
   const touchpoints = client.touchpoints.map(x=> x.id!==touchpointId ? x : { ...x, contactLog: (x.contactLog||[]).filter(e=>e.id!==entryId) });
@@ -4130,9 +4188,9 @@ function deleteTouchpointContactEntry(clientId, touchpointId, entryId){
 // itself marks the touchpoint complete, so this function is really only
 // the non-renewal path once that's accounted for).
 function markTouchpointComplete(clientId, touchpointId){
-  if(!canLogOutreach()){ alert("Only the Operations Lead (or admin) can complete this."); return; }
   const client = state.clients.find(c=>c.id===clientId);
   if(!client) return;
+  if(!canLogOutreachFor(client)){ alert("Only the Operations Lead (or admin) can complete this."); return; }
   const t = client.touchpoints.find(x=>x.id===touchpointId);
   if(!t) return;
   const cs = touchpointContactStatus(t);
@@ -4142,7 +4200,8 @@ function markTouchpointComplete(clientId, touchpointId){
   upsert("clients", clientId, { touchpoints });
 }
 function openRenewalDecisionModal(clientId, touchpointId){
-  if(!canLogOutreach()){ alert("Only the Operations Lead (or admin) can record a renewal decision."); return; }
+  const client = state.clients.find(c=>c.id===clientId);
+  if(!canLogOutreachFor(client)){ alert("Only the Operations Lead (or admin) can record a renewal decision."); return; }
   state.modal = { type:"renewalDecision", clientId, touchpointId, draft:{ decision:"", contractType:"3month", notesForHeidi:"", notRenewingReason:"", followUpDate:"" } };
   render();
 }
@@ -4314,7 +4373,7 @@ function renderClientTouchpointSchedule(client){
         ${history.map(t=>`
           <div class="list-item" style="flex-direction:column;align-items:stretch;gap:4px;">
             <div><strong>${escHtml(TOUCHPOINT_TYPE_LABELS[t.type]||t.type)}: ${escHtml(t.label)}</strong><span class="small"> · ${t.status==='skipped'?'skipped':'completed'} ${t.completedAt?new Date(t.completedAt).toLocaleDateString():''}${t.status!=='skipped'?' (due '+parseYMD(t.dueDate).toLocaleDateString()+')':''}</span>${t.completedNote?`<div class="small">${escHtml(t.completedNote)}</div>`:''}</div>
-            ${(t.contactLog||[]).length ? `<div class="small" style="color:#8a7a72;display:flex;flex-direction:column;gap:2px;">${t.contactLog.map(e=>`<div>${formatContactLogLine(e)}${canLogOutreach() ? ` · <a href="#" onclick="event.stopPropagation();editTouchpointContactNote('${client.id}','${t.id}','${e.id}');return false;">Edit</a> · <a href="#" style="color:var(--danger);" onclick="event.stopPropagation();deleteTouchpointContactEntry('${client.id}','${t.id}','${e.id}');return false;">Delete</a>` : ""}</div>`).join("")}</div>` : ""}
+            ${(t.contactLog||[]).length ? `<div class="small" style="color:#8a7a72;display:flex;flex-direction:column;gap:2px;">${t.contactLog.map(e=>`<div>${formatContactLogLine(e)}${canLogOutreachFor(client) ? ` · <a href="#" onclick="event.stopPropagation();editTouchpointContactNote('${client.id}','${t.id}','${e.id}');return false;">Edit</a> · <a href="#" style="color:var(--danger);" onclick="event.stopPropagation();deleteTouchpointContactEntry('${client.id}','${t.id}','${e.id}');return false;">Delete</a>` : ""}</div>`).join("")}</div>` : ""}
             ${t.renewalDecision ? `<div class="small" style="font-weight:600;">Renewal: ${t.renewalDecision==='renewing'?'Renewing → '+TOUCHPOINT_STAGE_LABELS[t.renewalContractType]:t.renewalDecision==='notRenewing'?'Not renewing — '+escHtml(t.renewalNotRenewingReason||''):'Undecided — follow up '+parseYMD(t.renewalFollowUpDate).toLocaleDateString()}</div>` : ""}
     ${t.renewal ? `<a href="#" class="small" onclick="event.stopPropagation();setTab('renewalsBoard');return false;">See full renewal pipeline →</a>` : ""}
           </div>`).join("")}
@@ -6266,6 +6325,15 @@ function renderAppShell(){
           ...(canManagePayroll() ? [["finance","Finance"]] : [])] },
         { label:"Team", tabs:[["orgchart","Org Chart"],["goals","Goals"],["team","Team"],["onboarding","Onboarding"],["techSupport","Tech Support"]] }
       ]
+    // Market partner (Livia/Denver) — scoped entirely to her own market's
+    // clients, nothing company-wide (no Payroll/Team/Finance/Scorecard/
+    // Lead Organizer/Org Chart, no other market). Clients tab and Task
+    // Board lock their own market/territory filters to her market (see
+    // isMarketPartner() checks in renderClientsList/renderKanban); Calendar
+    // only ever shows her own personal deadlines regardless of role, so it
+    // needs no extra scoping here.
+    : isMarketPartner()
+    ? [{ label:null, tabs:[["dashboard","Dashboard"],["clients","Clients"],["kanban","Task Board"],["calendar","Calendar"]] }]
     : [{ label:null, tabs:[["dashboard","Dashboard"],["tmcBrain","TMC Brain"],["clients","Clients"],["kanban","Task Board"],["calendar","Calendar"],["time","Time Tracking"],["vendors","Vendors"],["vendorTickets","Vendor Requests"],["storageInventory","Storage Inventory"],
        ["team","Team"],["onboarding","Onboarding"],
        ["goals","Goals"], ["techSupport","Tech Support"]] }];
@@ -10061,10 +10129,14 @@ function renderClientGroups(activeClients, opts){
 }
 function renderClientsList(){
   const isCancelled = c => c.clientStatus === "cancelled";
-  const marketFilter = state.clientMarketFilter;
+  // A market partner only ever sees her own market, every client in it
+  // (not just ones she's personally assigned to) — the market filter and
+  // the "my clients only" toggle below don't apply to her at all.
+  const partner = isMarketPartner();
+  const marketFilter = partner ? partnerMarket() : state.clientMarketFilter;
   const matchesMarket = c => marketFilter==="all" || (c.market||"Lafayette")===marketFilter;
-  const showToggle = state.role==="team" && !!state.currentAssistant;
-  const mineOnly = onlyMyClients();
+  const showToggle = state.role==="team" && !!state.currentAssistant && !partner;
+  const mineOnly = !partner && onlyMyClients();
   const myId = state.currentAssistant && state.currentAssistant.id;
   const matchesMine = c => !mineOnly || (c.assistantIds||[]).includes(myId);
   const inView = c => isMembershipClient(c) || c.id===INTERNAL_CLIENT_ID;
@@ -10072,15 +10144,16 @@ function renderClientsList(){
   const pastClients = state.clients.filter(c=>isCancelled(c) && matchesMarket(c) && matchesMine(c) && inView(c));
   return `
     <div class="flex-between" style="flex-wrap:wrap;gap:8px;">
-      <h2>${mineOnly ? "My clients" : "Clients"}</h2>
+      <h2>${partner ? marketFilter+" clients" : mineOnly ? "My clients" : "Clients"}</h2>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
         ${showToggle ? (mineOnly
           ? `<button class="secondary" onclick="setOnlyMyClients(false)">View all clients</button>`
           : `<button class="secondary" onclick="setOnlyMyClients(true)">Show my clients only</button>`) : ""}
+        ${partner ? "" : `
         <select style="width:auto;" onchange="setClientMarketFilter(this.value)">
           <option value="all" ${marketFilter==='all'?'selected':''}>All markets</option>
           ${MARKETS.map(m=>`<option value="${m}" ${marketFilter===m?'selected':''}>${m}</option>`).join("")}
-        </select>
+        </select>`}
         <button onclick="openClientEditor(null)">+ New client</button>
       </div>
     </div>
@@ -10163,7 +10236,7 @@ function renderClientCRM(clientId){
   // inside renderClientProfile's "contract" body) — matches the original
   // single Profile tab's behavior before this split.
   const subtabs = [["profile","Profile"],["tasks","Tasks"],["profileContract","Contract & Payment"]];
-  if(state.role==="admin" || canSeeRenewalWork()) subtabs.push(["membership","Membership"]);
+  if(state.role==="admin" || canSeeRenewalWork() || canManageAsMarketPartner(client)) subtabs.push(["membership","Membership"]);
   if(state.role==="admin" && client.id!==INTERNAL_CLIENT_ID) subtabs.push(["portal","Client Portal"]);
   if((state.role==="admin" || state.role==="team") && client.id!==INTERNAL_CLIENT_ID) subtabs.push(["estateManager","Estate Manager"]);
   subtabs.push(["emailTemplates","Email Templates"]);
@@ -10194,7 +10267,7 @@ function renderClientCRM(clientId){
     ${state.crmSubTab==="profile" ? renderClientProfile(client).profile : ""}
     ${state.crmSubTab==="profileContract" ? renderClientProfile(client).contract : ""}
     ${state.crmSubTab==="tasks" ? renderClientTasks(client) : ""}
-    ${state.crmSubTab==="membership" && (state.role==="admin" || canSeeRenewalWork()) ? renderClientMembership(client) : ""}
+    ${state.crmSubTab==="membership" && (state.role==="admin" || canSeeRenewalWork() || canManageAsMarketPartner(client)) ? renderClientMembership(client) : ""}
     ${state.crmSubTab==="portal" && state.role==="admin" ? renderClientPortalSettings(client) : ""}
     ${state.crmSubTab==="estateManager" && (state.role==="admin" || state.role==="team") ? renderClientHomes(client) : ""}
     ${state.crmSubTab==="emailTemplates" ? renderClientEmailTemplates(client) : ""}
@@ -11909,6 +11982,7 @@ function renderFinanceTab(){
     return currentMonthKey(d);
   });
   const monthLabel = k=>{ const [y,m] = k.split("-").map(Number); return new Date(y,m-1,1).toLocaleDateString([], {month:"long", year:"numeric"}); };
+  const marketPartners = state.settings.assistants.filter(a=>a.isMarketPartner && a.active!==false);
   return `
     <h2>Finance</h2>
     <div class="small" style="margin-bottom:14px;">Every CardPointe charge in one place, reconciled monthly against the bank statement, plus a monthly Income/Expense report for your CPA. This covers card payments only — the Scorecard tab's own numbers are separate and still come from QuickBooks.</div>
@@ -12010,6 +12084,35 @@ function renderFinanceTab(){
         </tbody>
       </table></div>`}
     </div>
+    ${state.role==="admin" ? `
+    <div class="card">
+      <h3>Market Partner Payouts — ${monthLabel(monthKey)}</h3>
+      <div class="small" style="margin-bottom:8px;">Paid out on the 1st of each month — the company's share comes off the top of each client's package price (set per client on their Membership tab's lead source), the partner keeps the rest.</div>
+      ${marketPartners.length===0 ? `<div class="small">No market partners set up yet — give someone the "Market Partner" role on the Team tab.</div>` : marketPartners.map(a=>{
+        const clients = partnerClientsFor(a);
+        const totalPayout = clients.reduce((s,c)=>s+partnerMonthlyPayout(c),0);
+        const totalCompanyShare = clients.reduce((s,c)=>s+((c.packagePrice||0)-partnerMonthlyPayout(c)),0);
+        const paid = partnerPayoutPaidForMonth(a, monthKey);
+        const paidEntry = paid ? (a.partnerPayoutsPaid||[]).find(p=>p.month===monthKey) : null;
+        return `
+        <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--cream-dark);">
+          <div class="flex-between">
+            <div><strong>${escHtml(a.name)}</strong> <span class="small">(${escHtml(a.market||'Lafayette')})</span></div>
+            ${paid ? `<span class="small" style="color:var(--ok);">✓ Paid $${Number(paidEntry.amount).toFixed(2)} on ${new Date(paidEntry.paidAt).toLocaleDateString()}</span>` : ""}
+          </div>
+          ${clients.length===0 ? `<div class="small">No active clients yet.</div>` : `
+          <div class="table-scroll"><table class="data-table">
+            <thead><tr><th>Client</th><th>Package price</th><th>Lead source</th><th>Company share</th><th>${escHtml(a.name)}'s payout</th></tr></thead>
+            <tbody>
+              ${clients.map(c=>`<tr><td>${escHtml(c.name)}</td><td>$${(c.packagePrice||0).toFixed(2)}</td><td>${PARTNER_LEAD_SOURCE_LABELS[c.leadSource||'organic']}</td><td>$${((c.packagePrice||0)-partnerMonthlyPayout(c)).toFixed(2)}</td><td>$${partnerMonthlyPayout(c).toFixed(2)}</td></tr>`).join("")}
+            </tbody>
+          </table></div>
+          <div class="small" style="margin-top:6px;font-weight:600;">Total payout: $${totalPayout.toFixed(2)} · Company share: $${totalCompanyShare.toFixed(2)}</div>
+          ${paid ? "" : `<button class="secondary" style="margin-top:6px;" onclick="markPartnerPayoutPaid('${a.id}','${monthKey}',${totalPayout})">Mark ${monthLabel(monthKey)} paid ($${totalPayout.toFixed(2)})</button>`}
+          `}
+        </div>`;
+      }).join("")}
+    </div>` : ""}
   `;
 }
 
@@ -12487,6 +12590,7 @@ function renderClientMembership(client){
   const overage = overageFor(client);
   const pkg = effectivePackageHours(client);
   const currentTier = resolvePackageTier(client);
+  const marketPartnerAssistant = client.id!==INTERNAL_CLIENT_ID ? state.settings.assistants.find(a=>a.isMarketPartner && a.active!==false && (a.market||"Lafayette")===(client.market||"Lafayette")) : null;
   const isHomeReset = isOneTimePackageTier(currentTier);
   const isHolidayTier = currentTier && currentTier.key.startsWith("holiday_");
   const period = currentBillingPeriod(client);
@@ -12599,6 +12703,22 @@ function renderClientMembership(client){
         <div class="small" style="margin-top:4px;color:var(--warn);">Reference only — never enter a full card number, CVV, or bank account number here. Look up the actual method in QuickBooks when charging; this field is just so we always know which saved method is current.</div>
       </div>
     </div>
+    ${marketPartnerAssistant ? `
+    <div class="card">
+      <h3>Market Partner Split — ${escHtml(client.market||'Lafayette')}</h3>
+      <div class="small" style="margin-bottom:8px;">${escHtml(marketPartnerAssistant.name)} runs ${escHtml(client.market||'Lafayette')} clients day to day and is paid out monthly (1st of the month) for her share of this client's package price.</div>
+      ${state.role==="admin" ? `
+      <div><label class="small">Lead source</label>
+        <select onchange="updateClientField('${client.id}','leadSource',this.value)">
+          <option value="organic" ${(!client.leadSource||client.leadSource==='organic')?'selected':''}>${PARTNER_LEAD_SOURCE_LABELS.organic}</option>
+          <option value="kaylan" ${client.leadSource==='kaylan'?'selected':''}>${PARTNER_LEAD_SOURCE_LABELS.kaylan}</option>
+        </select>
+      </div>` : `<div class="small">Lead source: ${PARTNER_LEAD_SOURCE_LABELS[client.leadSource||'organic']}</div>`}
+      <div class="stat-row" style="margin-top:10px;">
+        <div class="stat-tile"><div class="stat-label">Company share (${companySharePctForClient(client)}%)</div><div class="stat-value">$${((client.packagePrice||0)-partnerMonthlyPayout(client)).toFixed(2)}</div></div>
+        <div class="stat-tile"><div class="stat-label">${escHtml(marketPartnerAssistant.name)}'s payout</div><div class="stat-value">$${partnerMonthlyPayout(client).toFixed(2)}</div></div>
+      </div>
+    </div>` : ""}
     <div class="card">
       <h3>Agreement</h3>
       <div class="row">
@@ -12828,6 +12948,10 @@ function taskMatchesMarketFilter(t, market){
 function renderKanban(){
   const f = state.kanbanFilter;
   const search = (f.search||"").trim().toLowerCase();
+  // A market partner only ever sees her own market's tasks — the Territory
+  // filter below is locked to it instead of following her own filter pick.
+  const partner = isMarketPartner();
+  const marketScope = partner ? partnerMarket() : (f.market||"all");
   // A paused/cancelled client's tasks never close themselves out — without
   // this they'd sit on the board forever. Picking that client by name in the
   // filter above still shows them (e.g. to clean up or review before
@@ -12837,7 +12961,7 @@ function renderKanban(){
     if(f.clientId!=="all" && t.clientId!==f.clientId) return false;
     if(inactiveHidden(t)) return false;
     if(f.category!=="all" && t.category!==f.category) return false;
-    if(!taskMatchesMarketFilter(t, f.market||"all")) return false;
+    if(!taskMatchesMarketFilter(t, marketScope)) return false;
     if(f.onlyMine && state.currentAssistant && !(t.assignees||[]).includes(state.currentAssistant.id)) return false;
     if(f.hideDone && t.status==="Done") return false;
     if(search){
@@ -12851,7 +12975,7 @@ function renderKanban(){
     if(f.clientId!=="all" && t.clientId!==f.clientId) return false;
     if(inactiveHidden(t)) return false;
     if(f.category!=="all" && t.category!==f.category) return false;
-    if(!taskMatchesMarketFilter(t, f.market||"all")) return false;
+    if(!taskMatchesMarketFilter(t, marketScope)) return false;
     if(f.onlyMine && state.currentAssistant && !(t.assignees||[]).includes(state.currentAssistant.id)) return false;
     return true;
   }).length;
@@ -12874,8 +12998,8 @@ function renderKanban(){
         <label class="small">Client</label>
         ${renderSearchablePicker('kanbanClientFilter',
           [{value:'all',label:'All clients'},
-           ...((f.market||'all')==='all' ? [{value:INTERNAL_CLIENT_ID,label:'Internal / Modern Co.'}] : []),
-           ...state.clients.filter(c=>(f.market||'all')==='all' || (c.market||'Lafayette')===f.market).map(c=>({value:c.id,label:c.name}))],
+           ...(marketScope==='all' ? [{value:INTERNAL_CLIENT_ID,label:'Internal / Modern Co.'}] : []),
+           ...state.clients.filter(c=>marketScope==='all' || (c.market||'Lafayette')===marketScope).map(c=>({value:c.id,label:c.name}))],
           f.clientId, v=>setKanbanFilter('clientId', v), 'All clients')}
       </div>
       <div>
@@ -12886,13 +13010,14 @@ function renderKanban(){
           <option value="Business" ${f.category==='Business'?'selected':''}>Business</option>
         </select>
       </div>
+      ${partner ? "" : `
       <div>
         <label class="small">Territory</label>
         <select onchange="setKanbanFilter('market',this.value)">
           <option value="all" ${(f.market||'all')==='all'?'selected':''}>All territories</option>
           ${MARKETS.map(m=>`<option value="${m}" ${f.market===m?'selected':''}>${m}</option>`).join("")}
         </select>
-      </div>
+      </div>`}
       ${state.currentAssistant ? `
       <div style="display:flex;align-items:flex-end;padding-bottom:8px;">
         <label style="display:flex;align-items:center;gap:6px;font-size:13px;">
@@ -15302,6 +15427,7 @@ function activeRoleLabels(a){
   if(a.isOpsLead) labels.push("Operations Lead");
   if(a.isDocsLead) labels.push("Documentation & Billing Lead");
   if(a.isDevDirector) labels.push("Director of Development");
+  if(a.isMarketPartner) labels.push("Market Partner ("+(a.market||'Lafayette')+")");
   if(a.claudeConnectorEnabled) labels.push("Claude connector");
   return labels.length ? labels : ["none set"];
 }
@@ -15392,6 +15518,10 @@ function renderAssistantRow(a){
           <label style="display:flex;align-items:center;gap:8px;font-size:13px;" title="Director of Software Development &amp; Web Design: always sees the Builds tab with every build and its finances, and every team Tech Support request (can change status). No other admin tabs. Takes effect on their next login.">
             <input type="checkbox" ${a.isDevDirector?'checked':''} onchange="updateAssistantField('${a.id}','isDevDirector',this.checked)">
             Director of Development
+          </label>
+          <label style="display:flex;align-items:center;gap:8px;font-size:13px;" title="Runs her own market's clients day to day — full client management (package/pricing, touchpoints, outreach) scoped to the Market field above, but never contracts, invoices, payments, payroll, or any other market. Paid monthly (see Finance tab) instead of hourly/flat.">
+            <input type="checkbox" ${a.isMarketPartner?'checked':''} onchange="updateAssistantField('${a.id}','isMarketPartner',this.checked)">
+            Market Partner (${a.market||'Lafayette'})
           </label>
           <label style="display:flex;align-items:center;gap:8px;font-size:13px;" title="Lets ${escHtml(a.name||'them')} connect their own Claude account to their own tasks, goals and deadlines (nothing else). Turning this off cuts off an existing connection right away.">
             <input type="checkbox" ${a.claudeConnectorEnabled?'checked':''} onchange="updateAssistantField('${a.id}','claudeConnectorEnabled',this.checked)">
