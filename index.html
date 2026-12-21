@@ -12084,7 +12084,7 @@ function renderFinanceTab(){
         </tbody>
       </table></div>`}
     </div>
-    ${state.role==="admin" ? `
+    ${(state.role==="admin" || canManagePayroll()) ? `
     <div class="card">
       <h3>Market Partner Payouts — ${monthLabel(monthKey)}</h3>
       <div class="small" style="margin-bottom:8px;">Paid out on the 1st of each month — the company's share comes off the top of each client's package price (set per client on their Membership tab's lead source), the partner keeps the rest.</div>
