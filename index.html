@@ -4173,24 +4173,27 @@ function canLogOutreachFor(client){
 function isTeamLead(){
   return state.role==="team" && !!(state.currentAssistant && state.currentAssistant.isTeamLead);
 }
-// Only a drop-in-handling lead (Baton Rouge-style) has any reason to see
-// the Touchpoints tab — a Lafayette-style lead's job (peer touch bases)
-// doesn't live there, so giving her an always-empty Touchpoints tab would
-// just be confusing.
+// Only a lead who actually handles client drop-ins has any reason to see
+// the Touchpoints tab — her peer-group touch bases (if she has one) live
+// on her Dashboard instead, so giving a non-drop-in lead an always-empty
+// Touchpoints tab would just be confusing.
 function isDropInLead(){
   return isTeamLead() && !!state.currentAssistant.teamLeadHandlesDropIns;
 }
-// Lafayette-style Team Lead duty (Dec 2026 Lafayette SOP): a short WEEKLY
-// check-in with each assistant in her own specific group of 3-4 — not a
-// whole market (Lafayette can have several leads at once, each with their
-// own small group), and not the client-facing drop-in Baton Rouge's lead
-// does. Much lighter than the client touchpoint engine: no contact-method
-// log, no renewal decisions, just "did she check in with them this week."
+// Peer touch bases (Dec 2026 Lafayette SOP): a short WEEKLY check-in with
+// each assistant in a lead's own group — originally a Lafayette-only
+// duty, but Madeline (Baton Rouge) is ALSO the team lead over every BR
+// assistant, so this isn't actually tied to teamLeadHandlesDropIns at
+// all: ANY team lead can have a group assigned to her via
+// reportsToTeamLeadId, independent of whether she also handles client
+// drop-ins. Much lighter than the client touchpoint engine: no contact-
+// method log, no renewal decisions, just "did she check in with them
+// this week."
 function isPeerLead(){
-  return isTeamLead() && !state.currentAssistant.teamLeadHandlesDropIns;
+  return isTeamLead();
 }
-function lafayetteStyleLeads(){
-  return state.settings.assistants.filter(a=>a.isTeamLead && !a.teamLeadHandlesDropIns && a.active!==false);
+function teamLeadsWithGroups(){
+  return state.settings.assistants.filter(a=>a.isTeamLead && a.active!==false);
 }
 function peerGroupFor(leadId){
   return state.settings.assistants.filter(a=>a.active!==false && a.reportsToTeamLeadId===leadId);
@@ -4211,7 +4214,7 @@ function ensurePeerTouchBases(){
   let changed = false;
   const updated = state.settings.assistants.map(member=>{
     if(member.active===false || !member.reportsToTeamLeadId) return member;
-    const lead = lafayetteStyleLeads().find(l=>l.id===member.reportsToTeamLeadId);
+    const lead = teamLeadsWithGroups().find(l=>l.id===member.reportsToTeamLeadId);
     if(!lead) return member;
     const existing = member.peerTouchBases || [];
     if(existing.some(p=>p.weekStart===weekStart && p.leadId===lead.id)) return member;
@@ -6775,7 +6778,7 @@ function docsLeadDashboardData(){
     nextPayoutDate: nextVendorPayoutDate()
   };
 }
-// A Lafayette-style Team Lead's own weekly to-do — her group, and
+// A Team Lead's own weekly to-do for her group — who's in it, and
 // whether she's checked in with each of them this week yet. Much simpler
 // than the client touchpoint rows: no contact log, just done/not done,
 // with an optional note on what came up.
@@ -6824,11 +6827,11 @@ function renderOpsLeadColumn(assistant, d){
     <div class="small" style="font-weight:600;margin:10px 0 4px;">Touchpoints due <a href="#" class="small" onclick="setTab('touchpoints');return false;" style="font-weight:400;float:right;">See all &amp; filter →</a></div>
     ${d.clientCheckIns.map(({client,touchpoint:t})=>renderTouchpointRow(client,t)).join("")}
   `);
-  // Peer touch bases are Lafayette-style leads' own job to DO — this is
-  // just visibility so you know it's happening without asking, same
-  // reasoning as the drop-in "confirm she did it" prompts on client
-  // touchpoints above, just for the assistant-side check-ins instead.
-  const peerLeadRows = lafayetteStyleLeads().flatMap(lead=>
+  // Peer touch bases are each Team Lead's own job to DO — this is just
+  // visibility so you know it's happening without asking, same reasoning
+  // as the drop-in "confirm she did it" prompts on client touchpoints
+  // above, just for the assistant-side check-ins instead.
+  const peerLeadRows = teamLeadsWithGroups().flatMap(lead=>
     peerGroupFor(lead.id).map(member=>({ lead, member, open: openPeerTouchBaseFor(member, lead.id) }))
   );
   const peerLeadOpen = peerLeadRows.filter(r=>r.open);
@@ -15711,11 +15714,11 @@ function renderAssistantRow(a){
             ${MARKETS.map(m=>`<option value="${m}" ${(a.market||'Lafayette')===m?'selected':''}>${m}</option>`).join("")}
           </select>
         </div>
-        ${lafayetteStyleLeads().length ? `
-        <div><label class="small" title="Lafayette-style Team Leads (peer touch bases) only — a Baton Rouge-style lead's group doesn't apply here, she covers her whole market instead.">Reports to Team Lead</label>
+        ${teamLeadsWithGroups().length ? `
+        <div><label class="small" title="Which Team Lead this assistant checks in with weekly (peer touch base) — independent of whether that lead also handles client drop-ins. A lead can cover her whole market (every assistant reporting to her) or just a smaller group.">Reports to Team Lead</label>
           <select onchange="updateAssistantField('${a.id}','reportsToTeamLeadId',this.value||null)">
             <option value="">— None —</option>
-            ${lafayetteStyleLeads().filter(l=>l.id!==a.id).map(l=>`<option value="${l.id}" ${a.reportsToTeamLeadId===l.id?'selected':''}>${escHtml(l.name)}</option>`).join("")}
+            ${teamLeadsWithGroups().filter(l=>l.id!==a.id).map(l=>`<option value="${l.id}" ${a.reportsToTeamLeadId===l.id?'selected':''}>${escHtml(l.name)}</option>`).join("")}
           </select>
         </div>` : ""}
       </div>
@@ -15770,7 +15773,7 @@ function renderAssistantRow(a){
             Team Lead (${a.market||'Lafayette'})
           </label>
           ${a.isTeamLead ? `
-          <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin-left:24px;" title="Baton Rouge-style: leadership isn't on-site day to day, so this lead also carries out the in-person client drop-in — gets the Touchpoints tab, scoped to just her own market's delegated drop-ins (never a Call, never a combined Drop In + Renewal Call — those stay Tori's everywhere). Tori sees the same touchpoint reframed as 'Confirm her drop-in' instead of doing it herself. Leave unchecked for a Lafayette-style lead, where Tori keeps every client drop-in and the lead's job is peer support within her own assistant group instead.">
+          <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin-left:24px;" title="This lead carries out the in-person client drop-in for her own market — gets the Touchpoints tab, scoped to just her market's delegated drop-ins (never a Call, never a combined Drop In + Renewal Call — those stay Tori's everywhere). Tori sees the same touchpoint reframed as 'Confirm her drop-in' instead of doing it herself, but Tori (and admin) can always still act on it directly too — nothing here ever locks her out, this just changes who's expected to do it day to day. Only one lead per market should have this checked at a time.">
             <input type="checkbox" ${a.teamLeadHandlesDropIns?'checked':''} onchange="updateAssistantField('${a.id}','teamLeadHandlesDropIns',this.checked)">
             Handles client drop-ins for ${a.market||'Lafayette'}
           </label>` : ""}
