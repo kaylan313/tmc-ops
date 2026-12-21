@@ -2861,15 +2861,16 @@ function downloadCsv(filename, rows){
 }
 function exportPayrollCsv(){
   const period = payrollFilterPeriod();
-  const rows = [["Assistant","Pay type","Hours worked","Rate","Hourly/flat pay","Total owed","Status","Payroll period"]];
+  const rows = [["Assistant","Pay type","Hours worked","Rate","Hourly/flat pay","Team Lead Pay","Total owed","Status","Payroll period"]];
   state.settings.assistants.forEach(a=>{
     const entries = state.timeEntries.filter(e=>e.assistantId===a.id);
     const hrs = hoursInPeriod(entries, period);
     const basePay = payrollAmountForAssistant(a,hrs);
+    const stipend = teamLeadStipendFor(a, period);
     rows.push([
       a.name + (a.active===false ? " (former)" : ""),
       a.payType==="flat" ? "Flat rate" : "Hourly",
-      hrs.toFixed(2), payrollRateLabel(a), basePay.toFixed(2), basePay.toFixed(2),
+      hrs.toFixed(2), payrollRateLabel(a), basePay.toFixed(2), stipend.toFixed(2), (basePay+stipend).toFixed(2),
       a.active===false ? "former employee" : "active",
       formatPeriodRange(period)
     ]);
@@ -3039,8 +3040,9 @@ function buildPayrollReport(assistant, period){
   const byClient = Object.entries(byClientMap).map(([name,hours])=>({name,hours})).sort((a,b)=>b.hours-a.hours);
   const rate = assistant.hourlyRate || 0;
   const bonus = assistantBonusAmount(assistant, period);
-  return { assistant, period, totalHours, byClient, rate, bonus,
-    amountOwed: payrollAmountForAssistant(assistant, totalHours) + bonus };
+  const teamLeadStipend = teamLeadStipendFor(assistant, period);
+  return { assistant, period, totalHours, byClient, rate, bonus, teamLeadStipend,
+    amountOwed: payrollAmountForAssistant(assistant, totalHours) + bonus + teamLeadStipend };
 }
 function payrollReportHtml(report){
   const { assistant, period, byClient } = report;
@@ -3118,6 +3120,11 @@ function payrollReportHtml(report){
         <div class="item-label" style="color:var(--rose-dark);">🎁 BONUS</div>
         <div class="item-body">$${report.bonus.toFixed(2)}</div>
       </div>` : ""}
+      ${report.teamLeadStipend>0 ? `
+      <div class="item" style="border-left-color:var(--rose-dark);">
+        <div class="item-label" style="color:var(--rose-dark);">TEAM LEAD PAY</div>
+        <div class="item-body">$${report.teamLeadStipend.toFixed(2)}</div>
+      </div>` : ""}
 
       <hr>
 
@@ -3131,6 +3138,7 @@ function payrollReportHtml(report){
         </div>
       </div>
       ${report.bonus>0 ? `<div class="item-hours" style="margin-top:10px;">Includes $${report.bonus.toFixed(2)} bonus, on top of hourly pay.</div>` : ""}
+      ${report.teamLeadStipend>0 ? `<div class="item-hours" style="margin-top:10px;">Includes $${report.teamLeadStipend.toFixed(2)} Team Lead Pay, on top of hourly pay.</div>` : ""}
     </div>
     <div class="closing">
       <p>Questions about your hours or pay this period, just ask.</p>
@@ -3158,6 +3166,7 @@ function payrollReportPlainText(report){
   lines.push("HOURS WORKED: " + formatHoursMinutes(report.totalHours));
   lines.push("HOURLY RATE: $" + report.rate.toFixed(2));
   if(report.bonus>0) lines.push("BONUS: $" + report.bonus.toFixed(2));
+  if(report.teamLeadStipend>0) lines.push("TEAM LEAD PAY: $" + report.teamLeadStipend.toFixed(2));
   lines.push("TOTAL PAY: $" + report.amountOwed.toFixed(2));
   lines.push("");
   lines.push("Questions about your hours or pay this period, just ask.");
@@ -4159,21 +4168,42 @@ function canLogOutreachFor(client){
 function isTeamLead(){
   return state.role==="team" && !!(state.currentAssistant && state.currentAssistant.isTeamLead);
 }
+// Only a drop-in-handling lead (Baton Rouge-style) has any reason to see
+// the Touchpoints tab — a Lafayette-style lead's job (peer touch bases)
+// doesn't live there, so giving her an always-empty Touchpoints tab would
+// just be confusing.
+function isDropInLead(){
+  return isTeamLead() && !!state.currentAssistant.teamLeadHandlesDropIns;
+}
 function teamLeadMarket(){
   return state.currentAssistant ? (state.currentAssistant.market||"Lafayette") : null;
 }
 function teamLeadFor(market){
   return state.settings.assistants.find(a=>a.isTeamLead && a.active!==false && (a.market||"Lafayette")===(market||"Lafayette"));
 }
-// A touchpoint is delegated to that market's Team Lead only when it's a
-// plain drop-in — never a Call, and never a combined "Drop In Visit and
+// Baton Rouge and Lafayette Team Leads are NOT the same job (per the two
+// Dec 2026 SOPs): Baton Rouge's lead takes over client drop-ins because
+// leadership isn't there day to day. Lafayette's leads do NOT touch client
+// drop-ins at all — Tori's in the office most days and keeps every one
+// herself; the Lafayette leads instead do peer touch bases with their own
+// small group of assistants (a separate, not-yet-built feature). So client
+// drop-in delegation needs its own flag, not just isTeamLead+market —
+// checked for Madeline, left off for Morgan (and anyone else whose lead
+// duties don't include client drop-ins).
+function dropInLeadFor(market){
+  const lead = teamLeadFor(market);
+  return (lead && lead.teamLeadHandlesDropIns) ? lead : null;
+}
+// A touchpoint is delegated to that market's drop-in lead only when it's
+// a plain drop-in — never a Call, and never a combined "Drop In Visit and
 // Renewal Call" (renewal:true), since starting the renewal conversation
 // stays Tori's job regardless of who's doing the physical visit. Returns
-// the Team Lead assistant record (or null if there's no delegation —
-// either the wrong touchpoint type, or no Team Lead set for that market).
+// the lead assistant record (or null if there's no delegation — wrong
+// touchpoint type, no Team Lead for that market, or her duties don't
+// include drop-ins).
 function touchpointDelegatedTo(client, t){
   if(!t || t.type!=="dropin" || t.renewal) return null;
-  return teamLeadFor(client.market) || null;
+  return dropInLeadFor(client.market);
 }
 function canActOnTouchpointFor(client, t){
   if(canLogOutreachFor(client)) return true;
@@ -4439,7 +4469,7 @@ function renderTouchpointsTab(){
   // A Team Lead (not Tori/admin/market partner) only ever sees her own
   // delegated drop-ins — everything else on this tab (calls, renewals,
   // other markets, assistant check-ins) isn't hers to act on or track.
-  const leadOnly = isTeamLead() && !canLogOutreach();
+  const leadOnly = isDropInLead() && !canLogOutreach();
   if(leadOnly) items = items.filter(({client,touchpoint:t})=>{
     const lead = touchpointDelegatedTo(client, t);
     return !!(lead && state.currentAssistant.id===lead.id);
@@ -6395,7 +6425,7 @@ function renderAppShell(){
        // Team Lead (Madeline/Morgan) — everything a regular team member
        // already has, plus Touchpoints, scoped inside renderTouchpointsTab
        // to just her own market's delegated drop-ins.
-       ...(isTeamLead() ? [["touchpoints","Touchpoints"]] : []),
+       ...(isDropInLead() ? [["touchpoints","Touchpoints"]] : []),
        ["storageInventory","Storage Inventory"],
        ["team","Team"],["onboarding","Onboarding"],
        ["goals","Goals"], ["techSupport","Tech Support"]] }];
@@ -6456,7 +6486,7 @@ function renderMain(){
     case "leads": return state.role==="admin" ? renderLeadOrganizerTab() : "";
     case "vendors": return renderVendorsTab();
     case "vendorTickets": return renderVendorTicketsTab();
-    case "touchpoints": return (canSeeRenewalWork() || isTeamLead()) ? renderTouchpointsTab() : "";
+    case "touchpoints": return (canSeeRenewalWork() || isDropInLead()) ? renderTouchpointsTab() : "";
     case "cardPurchases": return canSeeRenewalWork() ? renderCardPurchasesTab() : "";
     case "finance": return canManageCards() ? renderFinanceTab() : "";
     case "storageInventory": return (state.role==="admin" || state.role==="team") ? renderStorageInventoryTab() : "";
@@ -7688,7 +7718,7 @@ function computeScorecardMetrics(){
   const cancelledThisWeek = realClients.filter(c=>c.clientStatus==="cancelled" && c.cancelledDate && parseYMD(c.cancelledDate)>=weekStart && parseYMD(c.cancelledDate)<weekEnd).length;
   const payrollPeriod = currentPayrollPeriod();
   const teamHours = hoursInPeriod(state.timeEntries, payrollPeriod);
-  const payrollCost = state.settings.assistants.reduce((s,a)=>s+payrollAmountForAssistant(a, hoursInPeriod(state.timeEntries.filter(e=>e.assistantId===a.id), payrollPeriod)),0);
+  const payrollCost = state.settings.assistants.reduce((s,a)=>s+payrollAmountForAssistant(a, hoursInPeriod(state.timeEntries.filter(e=>e.assistantId===a.id), payrollPeriod))+teamLeadStipendFor(a, payrollPeriod),0);
   const internalStatus = internalHoursStatus(payrollPeriod);
   return {
     activeClientsTotal: activeClients.length,
@@ -7794,7 +7824,7 @@ function finalizeStalePastPeriodSnapshots(){
     if(new Date(h.capturedAt) >= periodEnd) return h; // already captured after it ended — already final
     const period = { start: new Date(h.periodStart), end: periodEnd };
     const teamHours = hoursInPeriod(state.timeEntries, period);
-    const payrollCost = state.settings.assistants.reduce((s,a)=>s+payrollAmountForAssistant(a, hoursInPeriod(state.timeEntries.filter(e=>e.assistantId===a.id), period)),0);
+    const payrollCost = state.settings.assistants.reduce((s,a)=>s+payrollAmountForAssistant(a, hoursInPeriod(state.timeEntries.filter(e=>e.assistantId===a.id), period))+teamLeadStipendFor(a, period),0);
     changed = true;
     return { ...h, capturedAt: new Date().toISOString(), metrics: { ...h.metrics, teamHoursThisPeriod: Math.round(teamHours*10)/10, payrollCostThisPeriod: Math.round(payrollCost) } };
   });
@@ -11996,7 +12026,7 @@ function monthlyPayrollCost(year, month){
   const periods = payrollPeriodsPaidInMonth(year, month);
   return (state.settings.assistants||[]).reduce((sum,a)=>{
     const entries = state.timeEntries.filter(e=>e.assistantId===a.id);
-    return sum + periods.reduce((s,period)=> s + payrollAmountForAssistant(a, hoursInPeriod(entries, period)), 0);
+    return sum + periods.reduce((s,period)=> s + payrollAmountForAssistant(a, hoursInPeriod(entries, period)) + teamLeadStipendFor(a, period), 0);
   }, 0);
 }
 function financeMonthKey(){ return state.financeMonth || currentMonthKey(); }
@@ -13286,7 +13316,8 @@ function renderTimeTracking(){
     const driveMins = state.timeEntries.filter(e=>e.assistantId===a.id && new Date(e.clockIn) >= payPeriod.start && new Date(e.clockIn) < payPeriod.end).reduce((s,e)=>s+(driveMinutesOf(e)||0),0);
     const hourlyPay = payrollAmountForAssistant(a, hrs);
     const bonus = assistantBonusAmount(a, payPeriod);
-    return { payPeriod, hrs, driveMins, hourlyPay, bonus, total: hourlyPay+bonus };
+    const teamLeadPay = teamLeadStipendFor(a, payPeriod);
+    return { payPeriod, hrs, driveMins, hourlyPay, bonus, teamLeadPay, total: hourlyPay+bonus+teamLeadPay };
   })() : null;
   return `
     <h2>Time Tracking</h2>
@@ -13308,6 +13339,12 @@ function renderTimeTracking(){
           <div class="stat-tile">
             <div class="stat-label">Bonus</div>
             <div class="stat-value">$${myEarnings.bonus.toFixed(2)}</div>
+            <div class="stat-sub">&nbsp;</div>
+          </div>` : ""}
+          ${myEarnings.teamLeadPay>0 ? `
+          <div class="stat-tile">
+            <div class="stat-label">Team Lead Pay</div>
+            <div class="stat-value">$${myEarnings.teamLeadPay.toFixed(2)}</div>
             <div class="stat-sub">&nbsp;</div>
           </div>` : ""}
           <div class="stat-tile">
@@ -13468,6 +13505,23 @@ function payrollAmountForAssistant(assistant, hours){
   if(assistant.payType==="flat") return assistant.flatRatePerPeriod||0;
   return hours*(assistant.hourlyRate||0);
 }
+// Team Lead stipend ($500/mo: $250 on the 1st, $250 on the 15th, per both
+// Dec 2026 Team Lead SOPs) — separate from client-hours pay entirely, paid
+// regardless of hours worked, starting Jan 1 2027. Kept out of
+// payrollAmountForAssistant itself since that function also gets called
+// with a single week's hours (Time Tracking's own-earnings preview) where
+// a flat per-half-month amount doesn't apply — this only fires for a
+// period that actually starts on a real pay date (the 1st or 15th), same
+// as how assistantBonusAmount only edits against a real payroll period.
+const TEAM_LEAD_STIPEND_PER_PERIOD = 250;
+const TEAM_LEAD_STIPEND_START_DATE = "2027-01-01";
+function teamLeadStipendFor(assistant, period){
+  if(!assistant.isTeamLead || !period) return 0;
+  const day = period.start.getDate();
+  if(day!==1 && day!==15) return 0;
+  if(ymd(period.start) < TEAM_LEAD_STIPEND_START_DATE) return 0;
+  return TEAM_LEAD_STIPEND_PER_PERIOD;
+}
 function payrollRateLabel(assistant){
   return assistant.payType==="flat"
     ? "$"+(assistant.flatRatePerPeriod||0).toFixed(2)+"/period (flat)"
@@ -13494,7 +13548,7 @@ function renderPayrollTool(){
   const totalActual = rows.reduce((s,r)=>s+r.actual,0);
   const flagged = rows.filter(r=>Math.abs(r.variance)>=2);
   const totalRevenue = activeClients.reduce((s,c)=>s+expectedRevenuePerPayrollPeriod(c),0);
-  const totalPayrollCost = state.settings.assistants.reduce((s,a)=>s+payrollAmountForAssistant(a, hoursInPeriod(state.timeEntries.filter(e=>e.assistantId===a.id), period)),0);
+  const totalPayrollCost = state.settings.assistants.reduce((s,a)=>s+payrollAmountForAssistant(a, hoursInPeriod(state.timeEntries.filter(e=>e.assistantId===a.id), period))+teamLeadStipendFor(a, period),0);
   const estMargin = totalRevenue - totalPayrollCost;
 
   // Former employees only show up here if they're actually still owed
@@ -13578,7 +13632,7 @@ function renderPayrollTool(){
       </div>
       <div class="stat-tile">
         <div class="stat-label">Total pay</div>
-        <div class="stat-value">$${shownAssistants.reduce((s,a)=>s+payrollAmountForAssistant(a, payrollHoursForAssistant(a.id, period, pf.adminOnly)),0).toFixed(0)}</div>
+        <div class="stat-value">$${shownAssistants.reduce((s,a)=>s+payrollAmountForAssistant(a, payrollHoursForAssistant(a.id, period, pf.adminOnly))+teamLeadStipendFor(a, period),0).toFixed(0)}</div>
         <div class="stat-sub">"Paid for vs. clocked" and margin only show for a single payroll period, not ${periodLabel.toLowerCase()}</div>
       </div>`}
     </div>
@@ -13590,12 +13644,13 @@ function renderPayrollTool(){
       </div>
       <div class="small" style="margin-bottom:8px;">${pf.assistantId==='all' ? 'Every assistant, including any former employee still owed hours from this range.' : 'Filtered to one assistant.'} Rates are editable on the Team tab. Drive time shown below is already included in Hours and already paid/billed as part of it — it's broken out here just so you can see it at a glance, not something to add on top.</div>
       <div class="table-scroll"><table class="data-table">
-        <thead><tr><th>Assistant</th><th>Drive time</th><th>Hours</th><th>Rate</th><th>Hourly pay</th><th>Bonus</th><th>Total $ owed</th><th>Status</th></tr></thead>
+        <thead><tr><th>Assistant</th><th>Drive time</th><th>Hours</th><th>Rate</th><th>Hourly pay</th><th>Bonus</th><th>Team Lead Pay</th><th>Total $ owed</th><th>Status</th></tr></thead>
         <tbody>
           ${shownAssistants.map(a=>{
             const hrs = payrollHoursForAssistant(a.id, period, pf.adminOnly);
             const bonus = assistantBonusAmount(a, period);
             const hourlyPay = payrollAmountForAssistant(a,hrs);
+            const teamLeadPay = teamLeadStipendFor(a, period);
             const active = activeEntryFor(a.id);
             const driveMins = state.timeEntries.filter(e=>e.assistantId===a.id && (!pf.adminOnly || e.clientId===INTERNAL_CLIENT_ID) && (!period || (new Date(e.clockIn) >= period.start && new Date(e.clockIn) < period.end))).reduce((s,e)=>s+(driveMinutesOf(e)||0),0);
             return `<tr>
@@ -13607,7 +13662,8 @@ function renderPayrollTool(){
               <td>${isPayrollPeriodPreset && canManagePayroll()
                 ? `<input id="bonus_tbl_${a.id}" type="number" step="1" min="0" placeholder="0" value="${bonus||''}" onchange="setAssistantBonus('${a.id}', payrollFilterPeriod(), parseFloat(this.value)||0)" style="width:80px;">`
                 : (bonus>0 ? '$'+bonus.toFixed(2) : "—")}</td>
-              <td style="font-weight:600;">$${(hourlyPay+bonus).toFixed(2)}</td>
+              <td>${teamLeadPay>0 ? '$'+teamLeadPay.toFixed(2) : "—"}</td>
+              <td style="font-weight:600;">$${(hourlyPay+bonus+teamLeadPay).toFixed(2)}</td>
               <td>${active
                 ? `<span class="dot-live ${isStale(active)?'stale':''}"></span>clocked in ${entryDurationHours(active).toFixed(1)}h`
                 : `<span class="small">off the clock</span>`}</td>
@@ -13620,7 +13676,8 @@ function renderPayrollTool(){
             <td></td>
             <td>$${shownAssistants.reduce((s,a)=>s+payrollAmountForAssistant(a, payrollHoursForAssistant(a.id, period, pf.adminOnly)),0).toFixed(2)}</td>
             <td>$${shownAssistants.reduce((s,a)=>s+assistantBonusAmount(a, period),0).toFixed(2)}</td>
-            <td>$${shownAssistants.reduce((s,a)=>s+payrollAmountForAssistant(a, payrollHoursForAssistant(a.id, period, pf.adminOnly))+assistantBonusAmount(a, period),0).toFixed(2)}</td>
+            <td>$${shownAssistants.reduce((s,a)=>s+teamLeadStipendFor(a, period),0).toFixed(2)}</td>
+            <td>$${shownAssistants.reduce((s,a)=>s+payrollAmountForAssistant(a, payrollHoursForAssistant(a.id, period, pf.adminOnly))+assistantBonusAmount(a, period)+teamLeadStipendFor(a, period),0).toFixed(2)}</td>
             <td></td>
           </tr>
         </tbody>
@@ -15591,10 +15648,15 @@ function renderAssistantRow(a){
             <input type="checkbox" ${a.isMarketPartner?'checked':''} onchange="updateAssistantField('${a.id}','isMarketPartner',this.checked)">
             Market Partner (${a.market||'Lafayette'})
           </label>
-          <label style="display:flex;align-items:center;gap:8px;font-size:13px;" title="Senior assistant in the Market field above who now carries out the in-person client drop-in for that market. Gets the Touchpoints tab, scoped to just her own market's delegated drop-ins — nothing else (no package/pricing, no renewal calls, no other market). Tori still makes every check-in/renewal call and gets a 'confirm she did it' prompt on the same touchpoint instead of doing the drop-in herself.">
+          <label style="display:flex;align-items:center;gap:8px;font-size:13px;" title="Senior assistant in the Market field above who's the first stop for assistant questions and the eyes/ears of leadership in the field (per the Team Lead SOP). Automatically adds $250 Team Lead Pay to every payroll period ($500/mo) starting Jan 1 2027 — not clocked, a flat add-on regardless of hours.">
             <input type="checkbox" ${a.isTeamLead?'checked':''} onchange="updateAssistantField('${a.id}','isTeamLead',this.checked)">
             Team Lead (${a.market||'Lafayette'})
           </label>
+          ${a.isTeamLead ? `
+          <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin-left:24px;" title="Baton Rouge-style: leadership isn't on-site day to day, so this lead also carries out the in-person client drop-in — gets the Touchpoints tab, scoped to just her own market's delegated drop-ins (never a Call, never a combined Drop In + Renewal Call — those stay Tori's everywhere). Tori sees the same touchpoint reframed as 'Confirm her drop-in' instead of doing it herself. Leave unchecked for a Lafayette-style lead, where Tori keeps every client drop-in and the lead's job is peer support within her own assistant group instead.">
+            <input type="checkbox" ${a.teamLeadHandlesDropIns?'checked':''} onchange="updateAssistantField('${a.id}','teamLeadHandlesDropIns',this.checked)">
+            Handles client drop-ins for ${a.market||'Lafayette'}
+          </label>` : ""}
           <label style="display:flex;align-items:center;gap:8px;font-size:13px;" title="Lets ${escHtml(a.name||'them')} connect their own Claude account to their own tasks, goals and deadlines (nothing else). Turning this off cuts off an existing connection right away.">
             <input type="checkbox" ${a.claudeConnectorEnabled?'checked':''} onchange="updateAssistantField('${a.id}','claudeConnectorEnabled',this.checked)">
             Claude connector
