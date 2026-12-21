@@ -528,6 +528,15 @@ function overageRateFor(client){
   const tier = resolvePackageTier(client);
   return (tier && tier.overageRate) || OVERAGE_RATE;
 }
+// Home Reset, New Home Setup, and Holiday Concierge tiers are flat-rate,
+// no-renewal packages — a client on one of these never has a real pilot/
+// 3-month/6-month/annual term, so they shouldn't default into (or get
+// auto-migrated into) pilot touchpoints, pilot check-in emails, or the
+// Pilot renewal group. See TERM_LABELS["one-time"] and
+// fixOneTimePackageClients() below for how that's enforced.
+function isOneTimePackageTier(tier){
+  return !!(tier && (tier.key.startsWith("reset_") || tier.key.startsWith("setup_") || tier.key.startsWith("holiday_")));
+}
 // The $50-toward-first-membership-month credit from a completed Holiday
 // package (flyer, Dec 2026) — one per household/business, good for 30 days
 // after the service wraps. Mirrors clientReferralDiscountStatus's
@@ -1186,7 +1195,7 @@ async function boot(){
       // write only lands back here asynchronously (this callback firing
       // again IS how the follow-up touchpoint generation actually sees
       // the newly-set currentStage).
-      if(state.role==="admin"){ migrateAllClientStages(); ensureAllClientTouchpoints(true); }
+      if(state.role==="admin"){ fixOneTimePackageClients(); migrateAllClientStages(); ensureAllClientTouchpoints(true); }
       checkQuickSignLink();
       if(!state.modal) render();
     });
@@ -2028,7 +2037,7 @@ function periodEndingSoonAlert(client){
 // once that referral signs a 3-month+ term (not still in the pilot).
 function clientReferralDiscountStatus(client){
   const referredClients = state.clients.filter(c=>c.referredByClientId===client.id);
-  const qualified = referredClients.filter(c=>c.termType && c.termType!=="pilot");
+  const qualified = referredClients.filter(c=>c.termType && c.termType!=="pilot" && c.termType!=="one-time");
   const redeemed = client.referralDiscountsRedeemed || 0;
   return { referredClients, earned: qualified.length, redeemed, available: Math.max(0, qualified.length - redeemed) };
 }
@@ -3540,7 +3549,7 @@ function pilotCheckInDueDate(client){
   if(!client.termStartDate) return null;
   return new Date(parseYMD(client.termStartDate).getTime() + PILOT_CHECKIN_DAY*24*3600000);
 }
-const TERM_LABELS = { pilot:"One Month Pilot", "3month":"Three Month Term", "6month":"Six Month Term", "12month_new":"Twelve Month Term (New)", "12month_renewal":"Twelve Month Term (Renewal)" };
+const TERM_LABELS = { pilot:"One Month Pilot", "3month":"Three Month Term", "6month":"Six Month Term", "12month_new":"Twelve Month Term (New)", "12month_renewal":"Twelve Month Term (Renewal)", "one-time":"One-Time Package" };
 function termEndDate(client){
   // A manual override always wins — the 30/90/365-day formula is a default,
   // not every real contract lines up with it exactly.
@@ -3823,6 +3832,9 @@ function ensureAssistantTouchpoint(client, backfill){
 function migrateClientStageFromTermType(client){
   if(client.currentStage || !client.termStartDate) return null;
   const termType = client.termType || "pilot";
+  // One-time packages have no renewal lifecycle at all — never give them a
+  // stage (and therefore never a Drop In/Check In touchpoint schedule).
+  if(termType==="one-time") return null;
   if(termType==="pilot") return { currentStage:"pilot", pilotStartDate: client.termStartDate };
   if(termType==="3month") return { currentStage:"3month", threeMonthStartDate: client.termStartDate };
   if(termType==="6month") return { currentStage:"6month", sixMonthStartDate: client.termStartDate };
@@ -3833,6 +3845,28 @@ function migrateAllClientStages(){
     if(client.id===INTERNAL_CLIENT_ID) return;
     const patch = migrateClientStageFromTermType(client);
     if(patch) upsert("clients", client.id, patch);
+  });
+}
+// Dec 2026 fix: before "one-time" existed as a termType, an unset
+// termType silently defaulted to "pilot" everywhere, so every Home Reset/
+// New Home Setup/Holiday Concierge client (packages with no real term)
+// got swept into real pilot touchpoints (Drop In Visit, Check In Call)
+// and the Pilot renewal group. Runs on every clients snapshot, same
+// idempotent pattern as migrateAllClientStages — once termType is
+// "one-time" and currentStage is null, there's nothing left to fix.
+function fixOneTimePackageClients(){
+  state.clients.forEach(client=>{
+    if(client.id===INTERNAL_CLIENT_ID) return;
+    if(!isOneTimePackageTier(resolvePackageTier(client))) return;
+    const patch = {};
+    if(!client.termType || client.termType==="pilot") patch.termType = "one-time";
+    if(client.currentStage){
+      patch.currentStage = null;
+      patch.touchpoints = (client.touchpoints||[]).map(t=>
+        (t.status==="open" && (t.anchorKey||"").startsWith("stage:")) ? { ...t, status:"cancelled" } : t
+      );
+    }
+    if(Object.keys(patch).length) upsert("clients", client.id, patch);
   });
 }
 // Scans every active client, regenerating/cancelling touchpoints as
@@ -9690,7 +9724,7 @@ function renderRenewalsTab(){
       <h3>Renewal &amp; cancellation notice deadlines</h3>
       <div class="small" style="margin-bottom:8px;">Per the service agreement, missing the written-notice deadline means the term auto-renews and the card on file gets charged. Grouped by term — soonest deadline first within each group. A client with no term type picked yet defaults to Pilot, same as the Membership tab.</div>
       ${noticeDeadlines.length===0 ? `<div class="small">No active clients yet.</div>` :
-        Object.keys(TERM_LABELS).map(termType=>{
+        Object.keys(TERM_LABELS).filter(t=>t!=="one-time").map(termType=>{
           const group = noticeDeadlines.filter(n => (n.client.termType||'pilot') === termType);
           if(!group.length) return "";
           const label = TERM_LABELS[termType];
@@ -9970,10 +10004,7 @@ function setOnlyMyClients(on){ state.onlyMyClients = !!on; render(); }
 // view on the Clients tab instead — see renderSoftwareClientList — and this
 // list is the Membership view only.
 const CLIENT_GROUP_DEFS = [
-  { key:"oneTime", label:"One-Time", match:c=>{
-      const tier = resolvePackageTier(c);
-      return !!(tier && (tier.key.startsWith("reset_") || tier.key.startsWith("holiday_")));
-    } },
+  { key:"oneTime", label:"One-Time", match:c=>isOneTimePackageTier(resolvePackageTier(c)) },
   { key:"pilot", label:"Pilot", match:c=>(c.termType||"pilot")==="pilot" },
   { key:"3month", label:"3 Month", match:c=>c.termType==="3month" },
   { key:"6month", label:"6 Month", match:c=>c.termType==="6month" },
@@ -12456,7 +12487,7 @@ function renderClientMembership(client){
   const overage = overageFor(client);
   const pkg = effectivePackageHours(client);
   const currentTier = resolvePackageTier(client);
-  const isHomeReset = currentTier && (currentTier.key.startsWith("reset_") || currentTier.key.startsWith("setup_") || currentTier.key.startsWith("holiday_"));
+  const isHomeReset = isOneTimePackageTier(currentTier);
   const isHolidayTier = currentTier && currentTier.key.startsWith("holiday_");
   const period = currentBillingPeriod(client);
   const periodStartDate = period ? period.start.toISOString().slice(0,10) : null;
@@ -12574,6 +12605,7 @@ function renderClientMembership(client){
         <div><label class="small">Term type</label>
           <select onchange="updateClientField('${client.id}','termType',this.value)">
             <option value="pilot" ${(!client.termType||client.termType==='pilot')?'selected':''}>One Month Pilot</option>
+            <option value="one-time" ${client.termType==='one-time'?'selected':''}>One-Time Package (no term)</option>
             <option value="3month" ${client.termType==='3month'?'selected':''}>Three Month Term</option>
             <option value="6month" ${client.termType==='6month'?'selected':''}>Six Month Term</option>
             <option value="12month_new" ${client.termType==='12month_new'?'selected':''}>Twelve Month Term (New)</option>
@@ -12603,7 +12635,7 @@ function renderClientMembership(client){
         <div><label class="small">Contract end date</label><div style="padding:8px 10px;">${termEndDate(client)?termEndDate(client).toLocaleDateString():'—'}</div></div>
         <div><label class="small">Cancellation notice due by</label><div style="padding:8px 10px;">${noticeDeadline(client)?noticeDeadline(client).toLocaleDateString():'—'}</div></div>
       </div>
-      <div class="small" style="margin-top:4px;">Auto-calculated from the contract start date above (pilot = +30 days, 3-month = +90 days, 6-month = +180 days, 12-month = +365 days) — separate from the 30-day hours period on the Package card above. Wrong for this client's actual contract? Override either one directly below; leave blank to go back to the computed value.</div>
+      <div class="small" style="margin-top:4px;">Auto-calculated from the contract start date above (pilot = +30 days, 3-month = +90 days, 6-month = +180 days, 12-month = +365 days; one-time packages have no term, so this stays blank) — separate from the 30-day hours period on the Package card above. Wrong for this client's actual contract? Override either one directly below; leave blank to go back to the computed value.</div>
       <div class="row" style="margin-top:8px;">
         <div><label class="small">Term end override (optional)</label><input type="date" value="${client.termEndOverride?client.termEndOverride.slice(0,10):''}" onchange="updateClientField('${client.id}','termEndOverride',this.value)"></div>
         <div><label class="small">Cancellation deadline override (optional)</label><input type="date" value="${client.noticeDeadlineOverride?client.noticeDeadlineOverride.slice(0,10):''}" onchange="updateClientField('${client.id}','noticeDeadlineOverride',this.value)"></div>
@@ -12662,7 +12694,15 @@ function selectPackageTier(clientId, val){
   if(val==="custom") return;
   const tier = PACKAGE_TIERS.find(t=>t.key===val);
   if(!tier) return;
-  upsert("clients", clientId, { packageHours: tier.hours, packagePrice: tier.price, packageTierKey: tier.key });
+  const patch = { packageHours: tier.hours, packagePrice: tier.price, packageTierKey: tier.key };
+  // Picking a one-time package (Home Reset/New Home Setup/Holiday) should
+  // set the term to "one-time" right away, not leave it sitting at the
+  // Pilot default — that default is what used to sweep these clients into
+  // real pilot touchpoints. Only autofills over the still-untouched
+  // default, never overwrites a term someone deliberately picked.
+  const client = state.clients.find(c=>c.id===clientId);
+  if(isOneTimePackageTier(tier) && client && (!client.termType || client.termType==="pilot")) patch.termType = "one-time";
+  upsert("clients", clientId, patch);
 }
 function markReferralPayoutPaid(clientId){
   const client = state.clients.find(c=>c.id===clientId);
