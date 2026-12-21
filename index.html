@@ -1228,7 +1228,12 @@ async function boot(){
       // write only lands back here asynchronously (this callback firing
       // again IS how the follow-up touchpoint generation actually sees
       // the newly-set currentStage).
-      if(state.role==="admin"){ fixOneTimePackageClients(); migrateAllClientStages(); ensureAllClientTouchpoints(true); }
+      // ensurePeerTouchBases() is settings/assistants-based, not clients-
+      // based — but settings/access only ever loads once at boot (not a
+      // live subscription the way clients is), so this is the only
+      // repeating, safe-to-call-idempotently hook available for an admin
+      // session, same reasoning as the other generators below.
+      if(state.role==="admin"){ fixOneTimePackageClients(); migrateAllClientStages(); ensureAllClientTouchpoints(true); ensurePeerTouchBases(); }
       checkQuickSignLink();
       if(!state.modal) render();
     });
@@ -4175,6 +4180,66 @@ function isTeamLead(){
 function isDropInLead(){
   return isTeamLead() && !!state.currentAssistant.teamLeadHandlesDropIns;
 }
+// Lafayette-style Team Lead duty (Dec 2026 Lafayette SOP): a short WEEKLY
+// check-in with each assistant in her own specific group of 3-4 — not a
+// whole market (Lafayette can have several leads at once, each with their
+// own small group), and not the client-facing drop-in Baton Rouge's lead
+// does. Much lighter than the client touchpoint engine: no contact-method
+// log, no renewal decisions, just "did she check in with them this week."
+function isPeerLead(){
+  return isTeamLead() && !state.currentAssistant.teamLeadHandlesDropIns;
+}
+function lafayetteStyleLeads(){
+  return state.settings.assistants.filter(a=>a.isTeamLead && !a.teamLeadHandlesDropIns && a.active!==false);
+}
+function peerGroupFor(leadId){
+  return state.settings.assistants.filter(a=>a.active!==false && a.reportsToTeamLeadId===leadId);
+}
+// Same Sat–Fri week the rest of the app already uses (see
+// currentCalendarWeek) so "this week" means the same thing everywhere.
+function currentPeerTouchBaseWeek(){
+  const week = currentCalendarWeek();
+  return { weekStart: ymd(week.start), weekEnd: ymd(new Date(week.end.getTime()-1)) };
+}
+// One open touch base per assistant per week, regenerated the moment this
+// week's hasn't been created yet — same idempotent, safe-to-call-on-every-
+// snapshot pattern as fixOneTimePackageClients/migrateAllClientStages,
+// just keyed off settings/access (assistants) instead of clients. Computes
+// every patch first and writes once, rather than one upsert per assistant.
+function ensurePeerTouchBases(){
+  const { weekStart, weekEnd } = currentPeerTouchBaseWeek();
+  let changed = false;
+  const updated = state.settings.assistants.map(member=>{
+    if(member.active===false || !member.reportsToTeamLeadId) return member;
+    const lead = lafayetteStyleLeads().find(l=>l.id===member.reportsToTeamLeadId);
+    if(!lead) return member;
+    const existing = member.peerTouchBases || [];
+    if(existing.some(p=>p.weekStart===weekStart && p.leadId===lead.id)) return member;
+    changed = true;
+    return { ...member, peerTouchBases: [...existing, { id:newId("ptb"), leadId:lead.id, weekStart, weekEnd, status:"open", completedAt:null, note:null }] };
+  });
+  if(changed){ state.settings.assistants = updated; upsert("settings","access", { assistants: updated }); }
+}
+function openPeerTouchBaseFor(member, leadId){
+  const { weekStart } = currentPeerTouchBaseWeek();
+  return (member.peerTouchBases||[]).find(p=>p.leadId===leadId && p.weekStart===weekStart && p.status==="open") || null;
+}
+function markPeerTouchBaseDone(memberId, touchBaseId, note){
+  const member = state.settings.assistants.find(a=>a.id===memberId);
+  if(!member) return;
+  const peerTouchBases = (member.peerTouchBases||[]).map(p=> p.id===touchBaseId ? { ...p, status:"completed", completedAt:new Date().toISOString(), note:note||null } : p);
+  updateAssistantField(memberId, "peerTouchBases", peerTouchBases);
+}
+// Thu/Fri with the week's touch base still open reads as "running out of
+// time" — same spirit as touchpointPhase's overdue flag, just simpler
+// since there's no exact due date, only a week to get it done in.
+function peerTouchBaseUrgent(){
+  // Week runs Sat(6)→Fri(5) (see currentCalendarWeek) — Saturday is day 1
+  // of a FRESH week, so only Thursday/Friday (the last two days) count as
+  // running out of time, not Saturday.
+  const day = new Date().getDay(); // 0=Sun...6=Sat
+  return day===4 || day===5;
+}
 function teamLeadMarket(){
   return state.currentAssistant ? (state.currentAssistant.market||"Lafayette") : null;
 }
@@ -6710,6 +6775,34 @@ function docsLeadDashboardData(){
     nextPayoutDate: nextVendorPayoutDate()
   };
 }
+// A Lafayette-style Team Lead's own weekly to-do — her group, and
+// whether she's checked in with each of them this week yet. Much simpler
+// than the client touchpoint rows: no contact log, just done/not done,
+// with an optional note on what came up.
+function renderPeerLeadColumn(lead){
+  const group = peerGroupFor(lead.id);
+  return `
+    <div class="card">
+      <h3 style="margin:0;">Your group this week</h3>
+      <div class="small" style="margin-bottom:10px;">A short check-in with each assistant in your group — call, text, or in person — on workload and questions. Tori's own formal field check-ins are separate from this.</div>
+      ${group.length===0 ? `<div class="small">No one's assigned to your group yet — Kaylan sets that on the Team tab.</div>` : group.map(member=>{
+        const open = openPeerTouchBaseFor(member, lead.id);
+        if(!open){
+          return `<div class="list-item"><div><strong>${escHtml(member.name)}</strong></div><span class="small" style="color:var(--ok);">✓ Checked in this week</span></div>`;
+        }
+        return `<div class="list-item" style="flex-direction:column;align-items:stretch;gap:6px;">
+          <div class="flex-between">
+            <strong>${escHtml(member.name)}</strong>
+            <span class="small" style="${peerTouchBaseUrgent()?'color:var(--warn);font-weight:600;':''}">${peerTouchBaseUrgent()?'Due soon':'Due this week'}</span>
+          </div>
+          <div style="display:flex;gap:8px;">
+            <button style="padding:3px 8px;font-size:12px;" onclick="markPeerTouchBaseDone('${member.id}','${open.id}', (prompt('Anything come up? (optional)','')||'').trim()||null)">Mark checked in</button>
+          </div>
+        </div>`;
+      }).join("")}
+    </div>
+  `;
+}
 function renderOpsLeadColumn(assistant, d){
   if(!assistant){
     return `<div class="card"><h3>Attention: Operations Lead</h3><div class="small">No one's set as Operations Lead yet — check the box on the Team tab for whoever owns client health &amp; task oversight (e.g. Tori) to enable this.</div></div>`;
@@ -6730,6 +6823,22 @@ function renderOpsLeadColumn(assistant, d){
   if(d.clientCheckIns.length) sections.push(`
     <div class="small" style="font-weight:600;margin:10px 0 4px;">Touchpoints due <a href="#" class="small" onclick="setTab('touchpoints');return false;" style="font-weight:400;float:right;">See all &amp; filter →</a></div>
     ${d.clientCheckIns.map(({client,touchpoint:t})=>renderTouchpointRow(client,t)).join("")}
+  `);
+  // Peer touch bases are Lafayette-style leads' own job to DO — this is
+  // just visibility so you know it's happening without asking, same
+  // reasoning as the drop-in "confirm she did it" prompts on client
+  // touchpoints above, just for the assistant-side check-ins instead.
+  const peerLeadRows = lafayetteStyleLeads().flatMap(lead=>
+    peerGroupFor(lead.id).map(member=>({ lead, member, open: openPeerTouchBaseFor(member, lead.id) }))
+  );
+  const peerLeadOpen = peerLeadRows.filter(r=>r.open);
+  if(peerLeadRows.length) sections.push(`
+    <div class="small" style="font-weight:600;margin:10px 0 4px;">Team Lead peer check-ins this week</div>
+    ${peerLeadOpen.length===0 ? `<div class="small">Everyone's checked in with their group this week ✓</div>` : peerLeadOpen.map(({lead,member})=>`
+      <div class="list-item">
+        <div class="small">${escHtml(lead.name)} hasn't checked in with <strong>${escHtml(member.name)}</strong> yet this week</div>
+        ${peerTouchBaseUrgent() ? `<span class="small" style="color:var(--warn);font-weight:600;">Due soon</span>` : ""}
+      </div>`).join("")}
   `);
   if(d.renewalCheckInEmails.length) sections.push(`
     <div class="small" style="font-weight:600;margin:10px 0 4px;">Check in about renewing</div>
@@ -10087,6 +10196,7 @@ function renderTeamDashboard(){
     ${state.currentAssistant && state.currentAssistant.isOpsLead ? renderOpsLeadColumn(state.currentAssistant, opsLeadDashboardData()) : ""}
     ${state.currentAssistant && state.currentAssistant.isDocsLead ? renderNotRenewingCard() : ""}
     ${state.currentAssistant && state.currentAssistant.isDocsLead ? renderDocsLeadColumn(state.currentAssistant, docsLeadDashboardData()) : ""}
+    ${isPeerLead() ? renderPeerLeadColumn(state.currentAssistant) : ""}
     ${renderClientRequestsCard(myPending, { title: "Requests awaiting your review" })}
     ${myEntry ? `
       <div class="card">
@@ -15601,6 +15711,13 @@ function renderAssistantRow(a){
             ${MARKETS.map(m=>`<option value="${m}" ${(a.market||'Lafayette')===m?'selected':''}>${m}</option>`).join("")}
           </select>
         </div>
+        ${lafayetteStyleLeads().length ? `
+        <div><label class="small" title="Lafayette-style Team Leads (peer touch bases) only — a Baton Rouge-style lead's group doesn't apply here, she covers her whole market instead.">Reports to Team Lead</label>
+          <select onchange="updateAssistantField('${a.id}','reportsToTeamLeadId',this.value||null)">
+            <option value="">— None —</option>
+            ${lafayetteStyleLeads().filter(l=>l.id!==a.id).map(l=>`<option value="${l.id}" ${a.reportsToTeamLeadId===l.id?'selected':''}>${escHtml(l.name)}</option>`).join("")}
+          </select>
+        </div>` : ""}
       </div>
       ${!a.agreementSigned ? `
       <div class="small ${a.payRateConfirmed ? '' : 'alert warn'}" style="display:flex;justify-content:space-between;align-items:center;">
