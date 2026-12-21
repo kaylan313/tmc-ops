@@ -4028,19 +4028,19 @@ function renderTouchpointRow(client, t){
   const phase = t.status==="open" ? touchpointPhase(t.dueDate) : null;
   const contactStatus = touchpointContactStatus(t);
   const statusColor = contactStatus==="noResponse" ? 'var(--danger)' : contactStatus==="reached" ? 'var(--ok)' : contactStatus==="complete" ? '#8a7a72' : 'var(--warn)';
-  const canAct = t.status==="open" && canLogOutreachFor(client);
+  const canAct = t.status==="open" && canActOnTouchpointFor(client, t);
   const mainAssistant = state.settings.assistants.find(a=>a.id===mainAssistantId(client));
   return `<div class="list-item" style="flex-direction:column;align-items:stretch;gap:6px;">
     <div class="flex-between" style="align-items:flex-start;">
       <div style="cursor:pointer;" onclick="viewClientMembership('${client.id}')">
-        <strong>${escHtml(client.name)}</strong> — ${escHtml(TOUCHPOINT_TYPE_LABELS[t.type]||t.type)}: ${escHtml(t.label)}
+        <strong>${escHtml(client.name)}</strong> — ${escHtml(TOUCHPOINT_TYPE_LABELS[t.type]||t.type)}: ${escHtml(touchpointViewLabel(client,t))}
         <span class="small" style="${phase==='overdue'?'color:var(--danger);font-weight:600;':''}"> · ${phase==='overdue'?'OVERDUE':phase==='due'?'Due':phase==='upcoming'?'Upcoming':''} · due ${parseYMD(t.dueDate).toLocaleDateString()}</span>
-        <div class="small">${escHtml(t.note)}</div>
+        <div class="small">${escHtml(touchpointViewNote(client,t))}</div>
         ${t.type==='assistantCall' ? `<div class="small">${escHtml(t.assistantName||'')}${t.assistantPhone?' · '+escHtml(t.assistantPhone):''}</div>` : (mainAssistant?`<div class="small">Assistant: ${escHtml(mainAssistant.name)}</div>`:'')}
       </div>
       <span class="badge" style="background:${statusColor};margin:0;white-space:nowrap;">${CONTACT_STATUS_LABELS[contactStatus]}</span>
     </div>
-    ${(t.contactLog||[]).length ? `<div class="small" style="color:#8a7a72;display:flex;flex-direction:column;gap:2px;">${t.contactLog.map(e=>`<div>${formatContactLogLine(e)}${canLogOutreachFor(client) ? ` · <a href="#" onclick="event.stopPropagation();editTouchpointContactNote('${client.id}','${t.id}','${e.id}');return false;">Edit</a> · <a href="#" style="color:var(--danger);" onclick="event.stopPropagation();deleteTouchpointContactEntry('${client.id}','${t.id}','${e.id}');return false;">Delete</a>` : ""}</div>`).join("")}</div>` : ""}
+    ${(t.contactLog||[]).length ? `<div class="small" style="color:#8a7a72;display:flex;flex-direction:column;gap:2px;">${t.contactLog.map(e=>`<div>${formatContactLogLine(e)}${canActOnTouchpointFor(client,t) ? ` · <a href="#" onclick="event.stopPropagation();editTouchpointContactNote('${client.id}','${t.id}','${e.id}');return false;">Edit</a> · <a href="#" style="color:var(--danger);" onclick="event.stopPropagation();deleteTouchpointContactEntry('${client.id}','${t.id}','${e.id}');return false;">Delete</a>` : ""}</div>`).join("")}</div>` : ""}
     ${t.renewalDecision ? `<div class="small" style="font-weight:600;">Renewal: ${t.renewalDecision==='renewing'?'Renewing → '+TOUCHPOINT_STAGE_LABELS[t.renewalContractType]:t.renewalDecision==='notRenewing'?'Not renewing — '+escHtml(t.renewalNotRenewingReason||''):'Undecided — follow up '+parseYMD(t.renewalFollowUpDate).toLocaleDateString()}</div>` : ""}
     ${t.renewal ? `<a href="#" class="small" onclick="event.stopPropagation();setTab('renewalsBoard');return false;">See full renewal pipeline →</a>` : ""}
     ${canAct ? `
@@ -4147,10 +4147,58 @@ function canManageAsMarketPartner(client){
 function canLogOutreachFor(client){
   return canLogOutreach() || canManageAsMarketPartner(client);
 }
+// Team Lead (Dec 2026, Madeline/Baton Rouge, Morgan/Lafayette): the senior
+// assistant in a market who now carries out the in-person client drop-in
+// (and only the drop-in — not the check-in/renewal CALLS, which stay
+// Tori's in every market per both the Team Lead SOP and the Director of
+// Operations doc). Reuses the assistant's own `market` field, same as
+// isMarketPartner, since "the market she leads" is the market she's based
+// in. Unlike a market partner, a Team Lead gets NO client/package/pricing
+// access at all — this is scoped to exactly one thing: the delegated
+// drop-in touchpoint.
+function isTeamLead(){
+  return state.role==="team" && !!(state.currentAssistant && state.currentAssistant.isTeamLead);
+}
+function teamLeadMarket(){
+  return state.currentAssistant ? (state.currentAssistant.market||"Lafayette") : null;
+}
+function teamLeadFor(market){
+  return state.settings.assistants.find(a=>a.isTeamLead && a.active!==false && (a.market||"Lafayette")===(market||"Lafayette"));
+}
+// A touchpoint is delegated to that market's Team Lead only when it's a
+// plain drop-in — never a Call, and never a combined "Drop In Visit and
+// Renewal Call" (renewal:true), since starting the renewal conversation
+// stays Tori's job regardless of who's doing the physical visit. Returns
+// the Team Lead assistant record (or null if there's no delegation —
+// either the wrong touchpoint type, or no Team Lead set for that market).
+function touchpointDelegatedTo(client, t){
+  if(!t || t.type!=="dropin" || t.renewal) return null;
+  return teamLeadFor(client.market) || null;
+}
+function canActOnTouchpointFor(client, t){
+  if(canLogOutreachFor(client)) return true;
+  const lead = touchpointDelegatedTo(client, t);
+  return !!(lead && isTeamLead() && state.currentAssistant.id===lead.id);
+}
+// What Tori/admin see for a delegated touchpoint is a prompt to verify the
+// Team Lead's work, not instructions to go do it themselves — the Team
+// Lead herself (and anyone else, e.g. a future market partner) still sees
+// the real drop-in instructions. Same record either way, just reframed.
+function touchpointViewLabel(client, t){
+  const lead = touchpointDelegatedTo(client, t);
+  if(!lead || (isTeamLead() && state.currentAssistant.id===lead.id)) return t.label;
+  return `Confirm ${lead.name}'s drop-in`;
+}
+function touchpointViewNote(client, t){
+  const lead = touchpointDelegatedTo(client, t);
+  if(!lead || (isTeamLead() && state.currentAssistant.id===lead.id)) return t.note;
+  return `${lead.name}'s "${t.label}" for ${client.name} is due this week — check that she's done it or has it scheduled.`;
+}
 function logTouchpointContact(clientId, touchpointId, method){
   const client = state.clients.find(c=>c.id===clientId);
   if(!client) return;
-  if(!canLogOutreachFor(client)){ alert("Only the Operations Lead (or admin) can log outreach."); return; }
+  const t = client.touchpoints.find(x=>x.id===touchpointId);
+  if(!canActOnTouchpointFor(client, t)){ alert("Only the Operations Lead (or admin) can log outreach."); return; }
   const note = (prompt(CONTACT_METHOD_LABELS[method] + " — any notes? (optional)", "") || "").trim();
   const entry = { id:newId("contact"), method, at:new Date().toISOString(), note, by:actingPersonName() };
   const touchpoints = client.touchpoints.map(t=> t.id===touchpointId ? { ...t, contactLog:[...(t.contactLog||[]), entry] } : t);
@@ -4162,8 +4210,8 @@ function logTouchpointContact(clientId, touchpointId, method){
 // fixing after the fact.
 function editTouchpointContactNote(clientId, touchpointId, entryId){
   const client = state.clients.find(c=>c.id===clientId);
-  if(!canLogOutreachFor(client)){ alert("Only the Operations Lead (or admin) can edit this."); return; }
   const t = client && client.touchpoints.find(x=>x.id===touchpointId);
+  if(!canActOnTouchpointFor(client, t)){ alert("Only the Operations Lead (or admin) can edit this."); return; }
   const entry = t && (t.contactLog||[]).find(e=>e.id===entryId);
   if(!entry) return;
   const note = prompt("Edit note:", entry.note||"");
@@ -4173,9 +4221,9 @@ function editTouchpointContactNote(clientId, touchpointId, entryId){
 }
 function deleteTouchpointContactEntry(clientId, touchpointId, entryId){
   const client = state.clients.find(c=>c.id===clientId);
-  if(!canLogOutreachFor(client)){ alert("Only the Operations Lead (or admin) can delete this."); return; }
-  if(!confirm("Delete this logged contact attempt? This can't be undone.")) return;
   const t = client && client.touchpoints.find(x=>x.id===touchpointId);
+  if(!canActOnTouchpointFor(client, t)){ alert("Only the Operations Lead (or admin) can delete this."); return; }
+  if(!confirm("Delete this logged contact attempt? This can't be undone.")) return;
   if(!t) return;
   const touchpoints = client.touchpoints.map(x=> x.id!==touchpointId ? x : { ...x, contactLog: (x.contactLog||[]).filter(e=>e.id!==entryId) });
   upsert("clients", clientId, { touchpoints });
@@ -4190,8 +4238,8 @@ function deleteTouchpointContactEntry(clientId, touchpointId, entryId){
 function markTouchpointComplete(clientId, touchpointId){
   const client = state.clients.find(c=>c.id===clientId);
   if(!client) return;
-  if(!canLogOutreachFor(client)){ alert("Only the Operations Lead (or admin) can complete this."); return; }
   const t = client.touchpoints.find(x=>x.id===touchpointId);
+  if(!canActOnTouchpointFor(client, t)){ alert("Only the Operations Lead (or admin) can complete this."); return; }
   if(!t) return;
   const cs = touchpointContactStatus(t);
   if(cs!=="reached" && cs!=="noResponse"){ alert("Log \"Reached Client\" (or wait for No Response) before marking this complete."); return; }
@@ -4372,8 +4420,8 @@ function renderClientTouchpointSchedule(client){
         <label class="small" style="font-weight:600;">History</label>
         ${history.map(t=>`
           <div class="list-item" style="flex-direction:column;align-items:stretch;gap:4px;">
-            <div><strong>${escHtml(TOUCHPOINT_TYPE_LABELS[t.type]||t.type)}: ${escHtml(t.label)}</strong><span class="small"> · ${t.status==='skipped'?'skipped':'completed'} ${t.completedAt?new Date(t.completedAt).toLocaleDateString():''}${t.status!=='skipped'?' (due '+parseYMD(t.dueDate).toLocaleDateString()+')':''}</span>${t.completedNote?`<div class="small">${escHtml(t.completedNote)}</div>`:''}</div>
-            ${(t.contactLog||[]).length ? `<div class="small" style="color:#8a7a72;display:flex;flex-direction:column;gap:2px;">${t.contactLog.map(e=>`<div>${formatContactLogLine(e)}${canLogOutreachFor(client) ? ` · <a href="#" onclick="event.stopPropagation();editTouchpointContactNote('${client.id}','${t.id}','${e.id}');return false;">Edit</a> · <a href="#" style="color:var(--danger);" onclick="event.stopPropagation();deleteTouchpointContactEntry('${client.id}','${t.id}','${e.id}');return false;">Delete</a>` : ""}</div>`).join("")}</div>` : ""}
+            <div><strong>${escHtml(TOUCHPOINT_TYPE_LABELS[t.type]||t.type)}: ${escHtml(touchpointViewLabel(client,t))}</strong><span class="small"> · ${t.status==='skipped'?'skipped':'completed'} ${t.completedAt?new Date(t.completedAt).toLocaleDateString():''}${t.status!=='skipped'?' (due '+parseYMD(t.dueDate).toLocaleDateString()+')':''}</span>${t.completedNote?`<div class="small">${escHtml(t.completedNote)}</div>`:''}</div>
+            ${(t.contactLog||[]).length ? `<div class="small" style="color:#8a7a72;display:flex;flex-direction:column;gap:2px;">${t.contactLog.map(e=>`<div>${formatContactLogLine(e)}${canActOnTouchpointFor(client,t) ? ` · <a href="#" onclick="event.stopPropagation();editTouchpointContactNote('${client.id}','${t.id}','${e.id}');return false;">Edit</a> · <a href="#" style="color:var(--danger);" onclick="event.stopPropagation();deleteTouchpointContactEntry('${client.id}','${t.id}','${e.id}');return false;">Delete</a>` : ""}</div>`).join("")}</div>` : ""}
             ${t.renewalDecision ? `<div class="small" style="font-weight:600;">Renewal: ${t.renewalDecision==='renewing'?'Renewing → '+TOUCHPOINT_STAGE_LABELS[t.renewalContractType]:t.renewalDecision==='notRenewing'?'Not renewing — '+escHtml(t.renewalNotRenewingReason||''):'Undecided — follow up '+parseYMD(t.renewalFollowUpDate).toLocaleDateString()}</div>` : ""}
     ${t.renewal ? `<a href="#" class="small" onclick="event.stopPropagation();setTab('renewalsBoard');return false;">See full renewal pipeline →</a>` : ""}
           </div>`).join("")}
@@ -4388,11 +4436,20 @@ function renderTouchpointsTab(){
   const typeFilter = state.touchpointsTypeFilter || "all";
   const assistantFilter = state.touchpointsAssistantFilter || "all";
   let items = openTouchpoints(true);
+  // A Team Lead (not Tori/admin/market partner) only ever sees her own
+  // delegated drop-ins — everything else on this tab (calls, renewals,
+  // other markets, assistant check-ins) isn't hers to act on or track.
+  const leadOnly = isTeamLead() && !canLogOutreach();
+  if(leadOnly) items = items.filter(({client,touchpoint:t})=>{
+    const lead = touchpointDelegatedTo(client, t);
+    return !!(lead && state.currentAssistant.id===lead.id);
+  });
   if(typeFilter!=="all") items = items.filter(({touchpoint:t})=>t.type===typeFilter);
   if(assistantFilter!=="all") items = items.filter(({client,touchpoint:t})=> (t.type==="assistantCall" ? t.assistantId : mainAssistantId(client))===assistantFilter);
   return `
     <h2>Touchpoints</h2>
-    <div class="small" style="margin-bottom:14px;">Every open Call, Drop In, and Assistant Check In across every active client — soonest due date first. Upcoming (3 days out) and Due show normally; 7+ days past due is flagged Overdue.</div>
+    <div class="small" style="margin-bottom:14px;">${leadOnly ? "Your own client drop-ins due in " + escHtml(teamLeadMarket()) + " — soonest due date first." : "Every open Call, Drop In, and Assistant Check In across every active client — soonest due date first."} Upcoming (3 days out) and Due show normally; 7+ days past due is flagged Overdue.</div>
+    ${leadOnly ? "" : `
     <div class="row" style="margin-bottom:12px;">
       <div><label class="small">Type</label>
         <select onchange="state.touchpointsTypeFilter=this.value;render();">
@@ -4406,7 +4463,7 @@ function renderTouchpointsTab(){
           ${state.settings.assistants.filter(a=>a.active!==false).map(a=>`<option value="${a.id}" ${assistantFilter===a.id?'selected':''}>${escHtml(a.name)}</option>`).join("")}
         </select>
       </div>
-    </div>
+    </div>`}
     <div class="card">
       ${items.length ? items.map(({client,touchpoint:t})=>renderTouchpointRow(client,t)).join("") : `<div class="small">Nothing open right now.</div>`}
     </div>
@@ -6334,7 +6391,12 @@ function renderAppShell(){
     // needs no extra scoping here.
     : isMarketPartner()
     ? [{ label:null, tabs:[["dashboard","Dashboard"],["clients","Clients"],["kanban","Task Board"],["calendar","Calendar"]] }]
-    : [{ label:null, tabs:[["dashboard","Dashboard"],["tmcBrain","TMC Brain"],["clients","Clients"],["kanban","Task Board"],["calendar","Calendar"],["time","Time Tracking"],["vendors","Vendors"],["vendorTickets","Vendor Requests"],["storageInventory","Storage Inventory"],
+    : [{ label:null, tabs:[["dashboard","Dashboard"],["tmcBrain","TMC Brain"],["clients","Clients"],["kanban","Task Board"],["calendar","Calendar"],["time","Time Tracking"],["vendors","Vendors"],["vendorTickets","Vendor Requests"],
+       // Team Lead (Madeline/Morgan) — everything a regular team member
+       // already has, plus Touchpoints, scoped inside renderTouchpointsTab
+       // to just her own market's delegated drop-ins.
+       ...(isTeamLead() ? [["touchpoints","Touchpoints"]] : []),
+       ["storageInventory","Storage Inventory"],
        ["team","Team"],["onboarding","Onboarding"],
        ["goals","Goals"], ["techSupport","Tech Support"]] }];
 
@@ -6394,7 +6456,7 @@ function renderMain(){
     case "leads": return state.role==="admin" ? renderLeadOrganizerTab() : "";
     case "vendors": return renderVendorsTab();
     case "vendorTickets": return renderVendorTicketsTab();
-    case "touchpoints": return canSeeRenewalWork() ? renderTouchpointsTab() : "";
+    case "touchpoints": return (canSeeRenewalWork() || isTeamLead()) ? renderTouchpointsTab() : "";
     case "cardPurchases": return canSeeRenewalWork() ? renderCardPurchasesTab() : "";
     case "finance": return canManageCards() ? renderFinanceTab() : "";
     case "storageInventory": return (state.role==="admin" || state.role==="team") ? renderStorageInventoryTab() : "";
@@ -13660,7 +13722,12 @@ function updateInternalBudget(val){
 function viewClientMembership(clientId){
   state.activeTab = "clients";
   state.selectedClientId = clientId;
-  state.crmSubTab = "membership";
+  // Jumping straight to "membership" left viewers who can't see that
+  // subtab (e.g. a Team Lead clicking into a touchpoint for a client she
+  // isn't personally assigned to) on a blank body with no visible subtab
+  // selected — same gate as the Membership subtab itself.
+  const client = state.clients.find(c=>c.id===clientId);
+  state.crmSubTab = (state.role==="admin" || canSeeRenewalWork() || canManageAsMarketPartner(client)) ? "membership" : "tasks";
   render();
 }
 // ---- Goals tab (every team member's own private page + admin) ----
@@ -15428,6 +15495,7 @@ function activeRoleLabels(a){
   if(a.isDocsLead) labels.push("Documentation & Billing Lead");
   if(a.isDevDirector) labels.push("Director of Development");
   if(a.isMarketPartner) labels.push("Market Partner ("+(a.market||'Lafayette')+")");
+  if(a.isTeamLead) labels.push("Team Lead ("+(a.market||'Lafayette')+")");
   if(a.claudeConnectorEnabled) labels.push("Claude connector");
   return labels.length ? labels : ["none set"];
 }
@@ -15522,6 +15590,10 @@ function renderAssistantRow(a){
           <label style="display:flex;align-items:center;gap:8px;font-size:13px;" title="Runs her own market's clients day to day — full client management (package/pricing, touchpoints, outreach) scoped to the Market field above, but never contracts, invoices, payments, payroll, or any other market. Paid monthly (see Finance tab) instead of hourly/flat.">
             <input type="checkbox" ${a.isMarketPartner?'checked':''} onchange="updateAssistantField('${a.id}','isMarketPartner',this.checked)">
             Market Partner (${a.market||'Lafayette'})
+          </label>
+          <label style="display:flex;align-items:center;gap:8px;font-size:13px;" title="Senior assistant in the Market field above who now carries out the in-person client drop-in for that market. Gets the Touchpoints tab, scoped to just her own market's delegated drop-ins — nothing else (no package/pricing, no renewal calls, no other market). Tori still makes every check-in/renewal call and gets a 'confirm she did it' prompt on the same touchpoint instead of doing the drop-in herself.">
+            <input type="checkbox" ${a.isTeamLead?'checked':''} onchange="updateAssistantField('${a.id}','isTeamLead',this.checked)">
+            Team Lead (${a.market||'Lafayette'})
           </label>
           <label style="display:flex;align-items:center;gap:8px;font-size:13px;" title="Lets ${escHtml(a.name||'them')} connect their own Claude account to their own tasks, goals and deadlines (nothing else). Turning this off cuts off an existing connection right away.">
             <input type="checkbox" ${a.claudeConnectorEnabled?'checked':''} onchange="updateAssistantField('${a.id}','claudeConnectorEnabled',this.checked)">
