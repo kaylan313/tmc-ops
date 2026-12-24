@@ -12120,6 +12120,23 @@ function renderAchActionModal(){
         <button class="secondary" onclick="closeModal()">Cancel</button>
       </div>
     </div>`;
+  if(m.mode==="adopt") return `
+    <div class="modal">
+      <h3>Use ${escHtml(client.name||'')}'s existing QuickBooks bank account?</h3>
+      <div class="small">QuickBooks already has a bank account on file for this customer, from before this app existed. Use it instead of typing it in again, or add a different one.</div>
+      <div style="margin-top:10px;">
+        ${(m.existingAccounts||[]).map(a=>`
+          <div class="list-item" style="cursor:pointer;" onclick="submitAdoptAch('${escHtml(a.id)}')">
+            <div><strong>${a.accountType==='PERSONAL_SAVINGS'||a.accountType==='BUSINESS_SAVINGS'?'Savings':'Checking'} account ending ${escHtml(a.last4)}</strong>${a.default?' <span class="small">(default)</span>':''}</div>
+            <button class="secondary" style="padding:2px 8px;">Use this</button>
+          </div>`).join("")}
+      </div>
+      ${pinField}${err}
+      <div style="margin-top:14px;display:flex;gap:8px;justify-content:flex-end;">
+        <button class="secondary" onclick="openAchModal('${client.id}','add')">Add a different one instead</button>
+        <button class="secondary" onclick="closeModal()">Skip for now</button>
+      </div>
+    </div>`;
   if(m.mode==="add") return `
     <div class="modal">
       <h3>🏦 ${bank.last4?'Replace':'Add'} bank account for ${escHtml(client.name||'')}</h3>
@@ -12227,6 +12244,31 @@ async function submitLinkQbCustomer(qbCustomerId, qbCustomerName){
     await withTimeout(fns.httpsCallable("linkQuickBooksCustomer")({ clientId: m.clientId, qbCustomerId, qbCustomerName, pin, by: achActorName() }), 20000, "Linking QuickBooks customer");
     const c = state.clients.find(x=>x.id===m.clientId);
     if(c){ c.qbCustomerId = qbCustomerId; c.qbCustomerName = qbCustomerName; }
+    // Many clients already have a bank account on file in QuickBooks from
+    // before this app existed — check for one so Heidi can reuse it
+    // instead of being routed straight to "add new."
+    const { data } = await withTimeout(fns.httpsCallable("checkExistingAchOnFile")({ qbCustomerId, pin, by: achActorName() }), 20000, "Checking QuickBooks for an existing bank account");
+    if(data && data.accounts && data.accounts.length){
+      m.mode = "adopt";
+      m.existingAccounts = data.accounts;
+      m.busy = false;
+      render();
+    } else {
+      closeModal();
+    }
+  }catch(e){
+    setAchBusy(false);
+    achModalError(cardErrorText(e));
+  }
+}
+async function submitAdoptAch(bankAccountId){
+  const m = state.modal; if(!m || m.busy) return;
+  const pin = document.getElementById("ach_pin").value.trim();
+  if(!pin){ achModalError("Enter the billing PIN."); return; }
+  const client = state.clients.find(x=>x.id===m.clientId) || {};
+  setAchBusy(true);
+  try{
+    const { data } = await withTimeout(fns.httpsCallable("adoptExistingAchOnFile")({ clientId: m.clientId, qbCustomerId: client.qbCustomerId, bankAccountId, pin, by: achActorName() }), 20000, "Using the existing bank account");
     closeModal();
   }catch(e){
     setAchBusy(false);

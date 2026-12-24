@@ -1746,6 +1746,7 @@ exports.findQuickBooksCustomer = quickbookspayments.findQuickBooksCustomer;
 exports.linkQuickBooksCustomer = quickbookspayments.linkQuickBooksCustomer;
 exports.checkExistingAchOnFile = quickbookspayments.checkExistingAchOnFile;
 exports.saveAchOnFile = quickbookspayments.saveAchOnFile;
+exports.adoptExistingAchOnFile = quickbookspayments.adoptExistingAchOnFile;
 exports.chargeClientAch = quickbookspayments.chargeClientAch;
 exports.removeAchOnFile = quickbookspayments.removeAchOnFile;
 

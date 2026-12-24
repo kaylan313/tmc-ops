@@ -528,6 +528,50 @@ exports.saveAchOnFile = onCall({ secrets: SECRETS }, async (request) => {
   return { ok: true, last4 };
 });
 
+// Many TMC clients already have a bank account on file in QuickBooks from
+// before this app existed — this links one of those (found via
+// checkExistingAchOnFile) to the client WITHOUT creating a new one in
+// QuickBooks, so Heidi never has to retype a number that's already there.
+// Re-fetches the account from QuickBooks itself rather than trusting
+// whatever the browser round-tripped back, same reasoning as everywhere
+// else in this file that only ever stores what QuickBooks confirms.
+exports.adoptExistingAchOnFile = onCall({ secrets: SECRETS }, async (request) => {
+  const who = await requireBillingPin(request);
+  const { clientId, qbCustomerId, bankAccountId } = request.data || {};
+  if (!clientId || !qbCustomerId || !bankAccountId) throw new HttpsError("invalid-argument", "Missing client, QuickBooks customer, or bank account.");
+  const db = admin.firestore();
+  const clientRef = db.collection("clients").doc(clientId);
+  const clientSnap = await clientRef.get();
+  if (!clientSnap.exists) throw new HttpsError("not-found", "Client not found.");
+  const account = await customerBankAccountsApi("GET", qbCustomerId, `/${bankAccountId}`);
+  if (!account || !account.id) throw new HttpsError("not-found", "QuickBooks didn't recognize this bank account.");
+  const now = new Date().toISOString();
+  const last4 = String(account.accountNumber || "").replace(/\D/g, "").slice(-4);
+  await db.collection("achProfiles").doc(clientId).set({
+    bankAccountId: String(account.id),
+    qbCustomerId: String(qbCustomerId),
+    last4,
+    accountType: account.accountType,
+    testMode: QB_ENVIRONMENT.value() !== "production",
+    addedAt: now,
+    addedBy: who.by,
+    adopted: true,
+  });
+  await clientRef.update({
+    achOnFile: {
+      provider: "quickbooks",
+      last4,
+      accountType: account.accountType,
+      bankName: String(account.name || "").slice(0, 60),
+      testMode: QB_ENVIRONMENT.value() !== "production",
+      addedAt: now,
+      addedBy: who.by,
+      adopted: true,
+    },
+  });
+  return { ok: true, last4 };
+});
+
 exports.chargeClientAch = onCall({ secrets: SECRETS, timeoutSeconds: 120 }, async (request) => {
   const who = await requireBillingPin(request);
   const { clientId, amount, type, description, requestId } = request.data || {};
