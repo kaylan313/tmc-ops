@@ -11743,6 +11743,9 @@ function renderPaymentSectionBody(client){
     <div style="margin-top:18px;padding-top:14px;border-top:1px solid var(--cream-dark);">
       ${renderCardOnFileBlock(client)}
     </div>
+    <div style="margin-top:18px;padding-top:14px;border-top:1px solid var(--cream-dark);">
+      ${renderAchOnFileBlock(client)}
+    </div>
   `;
 }
 
@@ -12011,6 +12014,289 @@ async function submitRemoveCard(){
   }catch(e){
     setCardBusy(false);
     cardModalError(cardErrorText(e));
+  }
+}
+
+// ---- Bank account on file + ACH charging (QuickBooks Payments, Dec 2026) ----
+// Mirrors the CardPointe card-on-file flow above almost exactly — same
+// canManageCards() gate, same billing PIN, same payments[] log and
+// payment status badges — with one extra one-time step first: a client
+// has to be linked to their existing QuickBooks Customer record before a
+// bank account can be stored against it (QuickBooks Payments stores bank
+// accounts per-Customer, not standalone the way a CardPointe profile is).
+function loadQuickBooksPaymentsStatus(){
+  if(state.qbPaymentsStatus || state.qbPaymentsStatusLoading) return;
+  if(PREVIEW_MODE){ state.qbPaymentsStatus = { quickBooksConnected:true, pinConfigured:true, testMode:true, preview:true }; return; }
+  if(!fns){ state.qbPaymentsStatus = { quickBooksConnected:false }; return; }
+  state.qbPaymentsStatusLoading = true;
+  withTimeout(fns.httpsCallable("getQuickBooksPaymentsStatus")(), 20000, "ACH status")
+    .then(({data})=>{ state.qbPaymentsStatus = data || { quickBooksConnected:false }; })
+    .catch(e=>{ console.warn("getQuickBooksPaymentsStatus failed:", e); state.qbPaymentsStatus = { quickBooksConnected:false, error:true }; })
+    .finally(()=>{ state.qbPaymentsStatusLoading = false; if(!state.modal) render(); });
+}
+function renderAchOnFileBlock(client){
+  loadQuickBooksPaymentsStatus();
+  const st = state.qbPaymentsStatus;
+  const bank = client.achOnFile;
+  const payments = (client.payments||[]).filter(p=>p.provider==="quickbooks-ach").slice().reverse();
+  const connected = !!(st && st.quickBooksConnected && st.pinConfigured);
+  const badge = !st ? `<span class="badge" style="margin:0;">Checking…</span>`
+    : !st.quickBooksConnected ? `<span class="badge" style="margin:0;">QuickBooks not connected</span>`
+    : !st.pinConfigured ? `<span class="badge" style="margin:0;">Billing PIN not set</span>`
+    : st.preview ? `<span class="badge" style="background:#9a8f88;margin:0;">Preview (fake)</span>`
+    : st.testMode ? `<span class="badge" style="background:#c99a3d;margin:0;">Test mode</span>`
+    : `<span class="badge" style="background:#8ba888;margin:0;">Live</span>`;
+  const linked = !!client.qbCustomerId;
+  const bankLine = bank && bank.last4
+    ? `<strong>${escHtml(bank.accountType==='PERSONAL_SAVINGS'||bank.accountType==='BUSINESS_SAVINGS'?'Savings':'Checking')} account ending ${escHtml(bank.last4)}</strong>. Added ${bank.addedAt?new Date(bank.addedAt).toLocaleDateString():''} by ${escHtml(bank.addedBy||'—')}${bank.testMode?' (test mode)':''}.${bank.lastChargedAt?` Last charged ${new Date(bank.lastChargedAt).toLocaleDateString()}.`:''}`
+    : `No bank account on file.`;
+  const linkLine = linked
+    ? `Linked to QuickBooks customer <strong>${escHtml(client.qbCustomerName||client.qbCustomerId)}</strong>.`
+    : `Not linked to a QuickBooks customer yet.`;
+  const buttons = connected && canManageCards() ? `
+      <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;">
+        ${!linked ? `<button class="secondary" onclick="openAchModal('${client.id}','link')">Link QuickBooks customer</button>` : `
+        <button class="secondary" onclick="openAchModal('${client.id}','link')">Change link</button>
+        <button class="secondary" onclick="openAchModal('${client.id}','add')">${bank&&bank.last4?'Replace bank account':'+ Add bank account'}</button>
+        ${bank&&bank.last4?`<button onclick="openAchModal('${client.id}','charge')">🏦 Charge bank account</button>
+        <button class="secondary" onclick="openAchModal('${client.id}','remove')">Remove bank account</button>`:''}`}
+      </div>` : "";
+  const help = !connected
+    ? `Once QuickBooks is reconnected with payments access and the billing PIN is set, this is where a client's bank account gets stored and charged for ACH, same as the card section above.`
+    : !canManageCards() ? `Only admin or the Docs &amp; Billing Lead can manage client bank accounts.` : "";
+  return `
+      <div class="flex-between">
+        <label class="small" style="margin:0;">Bank account on file (QuickBooks ACH)</label>
+        ${badge}
+      </div>
+      <div class="small" style="margin-top:4px;">${linkLine}</div>
+      <div class="small" style="margin-top:2px;">${bankLine} ${help}</div>
+      ${buttons}
+      ${payments.length ? `
+      <div class="table-scroll" style="margin-top:10px;"><table class="data-table">
+        <thead><tr><th>Date</th><th>Type</th><th>Description</th><th>Amount</th><th>Status</th><th>By</th></tr></thead>
+        <tbody>
+          ${payments.map(p=>`<tr><td>${new Date(p.processedAt).toLocaleDateString()}</td><td>${escHtml(p.type||'')}</td><td>${escHtml(p.description||'')}${p.note?`<div class="small">${escHtml(p.note)}</div>`:''}</td><td>$${Number(p.amount).toFixed(2)}</td><td>${paymentStatusBadge(p)}</td><td>${escHtml(p.processedBy||'')}</td></tr>`).join("")}
+        </tbody>
+      </table></div>` : `<div class="small" style="margin-top:6px;">No ACH payments processed through the dashboard yet.</div>`}`;
+}
+function openAchModal(clientId, mode){
+  if(!canManageCards()){ alert("Only admin or the Docs & Billing Lead can manage client bank accounts."); return; }
+  const client = state.clients.find(c=>c.id===clientId);
+  if(!client) return;
+  state.modal = { type:"achAction", mode, clientId, requestId: newChargeRequestId(), qbSearch:"", qbResults:null, qbSearching:false };
+  render();
+}
+function achActorName(){ return cardActorName(); }
+function renderAchActionModal(){
+  const m = state.modal;
+  const client = state.clients.find(c=>c.id===m.clientId) || {};
+  const bank = client.achOnFile || {};
+  const st = state.qbPaymentsStatus || {};
+  const pinField = `<div style="margin-top:10px;"><label class="small">Billing PIN</label>
+      <input type="password" id="ach_pin" autocomplete="off" placeholder="Ask Kaylan if you don't have it"></div>`;
+  const testNote = st.preview ? `<div class="alert warn" style="margin:8px 0;">Preview: nothing is saved or charged.</div>`
+    : st.testMode ? `<div class="alert warn" style="margin:8px 0;">Test mode: use a small real test amount once, don't trust this for a real client charge yet.</div>` : "";
+  const err = `<div id="ach_err" class="small" style="color:#b55a4c;margin-top:8px;"></div>`;
+  const busy = m.busy ? "disabled" : "";
+  if(m.mode==="link") return `
+    <div class="modal">
+      <h3>Link ${escHtml(client.name||'')} to a QuickBooks customer</h3>
+      <div class="small">Search by name — Heidi already has this client as a QuickBooks customer, so this just connects the two records rather than creating a new one.</div>
+      <div class="row" style="margin-top:10px;">
+        <div style="flex:1;"><label class="small">QuickBooks customer name</label><input id="ach_qb_search" value="${escHtml(m.qbSearch||client.name||'')}" onkeydown="if(event.key==='Enter'){event.preventDefault();searchQbCustomers();}"></div>
+        <button class="secondary" style="align-self:flex-end;" ${m.qbSearching?'disabled':''} onclick="searchQbCustomers()">${m.qbSearching?'Searching…':'Search'}</button>
+      </div>
+      <div style="margin-top:10px;">
+        ${(m.qbResults||[]).length===0 && m.qbResults ? `<div class="small">No matches — try a different spelling, or ask Heidi to confirm the name in QuickBooks.</div>` : ''}
+        ${(m.qbResults||[]).map(c=>`
+          <div class="list-item" style="cursor:pointer;" onclick="submitLinkQbCustomer('${escHtml(c.id)}',${JSON.stringify(c.name)})">
+            <div><strong>${escHtml(c.name)}</strong>${c.email?` <span class="small">(${escHtml(c.email)})</span>`:''}</div>
+            <button class="secondary" style="padding:2px 8px;">Use this</button>
+          </div>`).join("")}
+      </div>
+      ${pinField}${err}
+      <div style="margin-top:14px;display:flex;gap:8px;justify-content:flex-end;">
+        <button class="secondary" onclick="closeModal()">Cancel</button>
+      </div>
+    </div>`;
+  if(m.mode==="add") return `
+    <div class="modal">
+      <h3>🏦 ${bank.last4?'Replace':'Add'} bank account for ${escHtml(client.name||'')}</h3>
+      ${testNote}
+      <div class="small">This goes straight to QuickBooks Payments — this app only keeps the last 4 digits, never the full account/routing number.</div>
+      <div class="row" style="margin-top:10px;">
+        <div><label class="small">Name on account</label><input id="ach_name" value="${escHtml(client.name||'')}"></div>
+        <div><label class="small">Phone (10 digits)</label><input id="ach_phone" inputmode="numeric" maxlength="14" placeholder="(555) 555-5555"></div>
+      </div>
+      <div class="row" style="margin-top:8px;">
+        <div><label class="small">Routing number (9 digits)</label><input id="ach_routing" inputmode="numeric" maxlength="9"></div>
+        <div><label class="small">Account number</label><input id="ach_account" inputmode="numeric" maxlength="17"></div>
+        <div><label class="small">Account type</label>
+          <select id="ach_account_type">
+            <option value="PERSONAL_CHECKING">Personal checking</option>
+            <option value="PERSONAL_SAVINGS">Personal savings</option>
+            <option value="BUSINESS_CHECKING">Business checking</option>
+            <option value="BUSINESS_SAVINGS">Business savings</option>
+          </select>
+        </div>
+      </div>
+      ${bank.last4?`<div class="small" style="margin-top:6px;">Saving replaces the account ending ${escHtml(bank.last4)}.</div>`:''}
+      ${pinField}${err}
+      <div style="margin-top:14px;display:flex;gap:8px;justify-content:flex-end;">
+        <button class="secondary" onclick="closeModal()">Cancel</button>
+        <button ${busy} onclick="submitSaveAch()">${m.busy?'Saving…':'Save bank account'}</button>
+      </div>
+    </div>`;
+  if(m.mode==="charge"){
+    const month = new Date().toLocaleDateString([], {month:"long", year:"numeric"});
+    const amt = client.packagePrice ? Number(client.packagePrice).toFixed(2) : "";
+    return `
+    <div class="modal">
+      <h3>🏦 Charge ${escHtml(client.name||'')}</h3>
+      ${testNote}
+      <div class="small">Bank account ending <strong>${escHtml(bank.last4||'')}</strong></div>
+      <div class="row" style="margin-top:10px;">
+        <div><label class="small">Amount ($)</label><input type="number" id="ach_charge_amount" min="0.01" step="0.01" value="${amt}" oninput="updateAchChargeButton()"></div>
+        <div><label class="small">Type</label><select id="ach_charge_type">
+          <option value="recurring">Membership / recurring</option>
+          <option value="one-time">One-time</option>
+        </select></div>
+      </div>
+      <div style="margin-top:6px;"><label class="small">Description</label><input id="ach_charge_desc" maxlength="200" value="Membership, ${escHtml(month)}"></div>
+      ${pinField}${err}
+      <div style="margin-top:14px;display:flex;gap:8px;justify-content:flex-end;">
+        <button class="secondary" onclick="closeModal()">Cancel</button>
+        <button id="ach_charge_btn" ${busy} onclick="submitChargeAch()">${m.busy?'Charging…':(amt?`Charge $${amt}`:'Charge')}</button>
+      </div>
+    </div>`;
+  }
+  return `
+    <div class="modal">
+      <h3>Remove bank account for ${escHtml(client.name||'')}?</h3>
+      <div class="small">The account ending ${escHtml(bank.last4||'')} is deleted from QuickBooks and can't be charged again. Payment history stays.</div>
+      ${pinField}${err}
+      <div style="margin-top:14px;display:flex;gap:8px;justify-content:flex-end;">
+        <button class="secondary" onclick="closeModal()">Cancel</button>
+        <button ${busy} onclick="submitRemoveAch()">${m.busy?'Removing…':'Remove bank account'}</button>
+      </div>
+    </div>`;
+}
+function updateAchChargeButton(){
+  const v = Number((document.getElementById("ach_charge_amount")||{}).value);
+  const b = document.getElementById("ach_charge_btn");
+  if(b && !(state.modal && state.modal.busy)) b.textContent = v>0 ? `Charge $${v.toFixed(2)}` : "Charge";
+}
+function achModalError(msg){
+  const el = document.getElementById("ach_err");
+  if(el) el.textContent = msg; else alert(msg);
+}
+function setAchBusy(on){
+  if(!state.modal) return;
+  state.modal.busy = on;
+  document.querySelectorAll(".modal button").forEach(b=>{ if(b.textContent!=="Cancel") b.disabled = on; });
+  const err = document.getElementById("ach_err");
+  if(err){ err.style.color = on ? "#3b2b26" : "#b55a4c"; err.textContent = on ? "Working… keep this window open." : ""; }
+}
+async function searchQbCustomers(){
+  const m = state.modal; if(!m) return;
+  const name = (document.getElementById("ach_qb_search")||{}).value?.trim();
+  if(!name){ achModalError("Type a name to search for."); return; }
+  const pin = (document.getElementById("ach_pin")||{}).value?.trim();
+  if(!pin){ achModalError("Enter the billing PIN."); return; }
+  m.qbSearch = name;
+  m.qbSearching = true;
+  render();
+  try{
+    const { data } = await withTimeout(fns.httpsCallable("findQuickBooksCustomer")({ name, pin, by: achActorName() }), 20000, "Searching QuickBooks");
+    m.qbResults = (data && data.customers) || [];
+  }catch(e){
+    m.qbResults = [];
+    achModalError(cardErrorText(e));
+  }finally{
+    m.qbSearching = false;
+    render();
+  }
+}
+async function submitLinkQbCustomer(qbCustomerId, qbCustomerName){
+  const m = state.modal; if(!m || m.busy) return;
+  const pin = (document.getElementById("ach_pin")||{}).value?.trim();
+  if(!pin){ achModalError("Enter the billing PIN."); return; }
+  setAchBusy(true);
+  try{
+    await withTimeout(fns.httpsCallable("linkQuickBooksCustomer")({ clientId: m.clientId, qbCustomerId, qbCustomerName, pin, by: achActorName() }), 20000, "Linking QuickBooks customer");
+    const c = state.clients.find(x=>x.id===m.clientId);
+    if(c){ c.qbCustomerId = qbCustomerId; c.qbCustomerName = qbCustomerName; }
+    closeModal();
+  }catch(e){
+    setAchBusy(false);
+    achModalError(cardErrorText(e));
+  }
+}
+async function submitSaveAch(){
+  const m = state.modal; if(!m || m.busy) return;
+  const pin = document.getElementById("ach_pin").value.trim();
+  const name = document.getElementById("ach_name").value.trim();
+  const phone = document.getElementById("ach_phone").value.trim();
+  const routingNumber = document.getElementById("ach_routing").value.trim();
+  const accountNumber = document.getElementById("ach_account").value.trim();
+  const accountType = document.getElementById("ach_account_type").value;
+  if(!pin){ achModalError("Enter the billing PIN."); return; }
+  if(!name || !phone || !routingNumber || !accountNumber){ achModalError("Fill in every field."); return; }
+  const client = state.clients.find(x=>x.id===m.clientId) || {};
+  if(state.qbPaymentsStatus && state.qbPaymentsStatus.preview){
+    if(client) client.achOnFile = { provider:"quickbooks", last4: accountNumber.slice(-4), accountType, bankName:name, testMode:true, addedAt:new Date().toISOString(), addedBy: achActorName() };
+    closeModal(); return;
+  }
+  setAchBusy(true);
+  try{
+    await withTimeout(fns.httpsCallable("saveAchOnFile")({ clientId: m.clientId, qbCustomerId: client.qbCustomerId, name, phone, routingNumber, accountNumber, accountType, pin, by: achActorName() }), 45000, "Saving the bank account");
+    closeModal();
+  }catch(e){
+    setAchBusy(false);
+    achModalError(cardErrorText(e));
+  }
+}
+async function submitChargeAch(){
+  const m = state.modal; if(!m || m.busy) return;
+  const amount = Math.round(Number(document.getElementById("ach_charge_amount").value)*100)/100;
+  const type = document.getElementById("ach_charge_type").value;
+  const description = document.getElementById("ach_charge_desc").value.trim();
+  const pin = document.getElementById("ach_pin").value.trim();
+  if(!(amount>0)){ achModalError("Enter an amount."); return; }
+  if(!pin){ achModalError("Enter the billing PIN."); return; }
+  const client = state.clients.find(x=>x.id===m.clientId) || {};
+  if(!confirm(`Charge $${amount.toFixed(2)} to ${client.name||'this client'}'s bank account ending ${(client.achOnFile||{}).last4||''}?`)) return;
+  if(state.qbPaymentsStatus && state.qbPaymentsStatus.preview){
+    client.payments = (client.payments||[]).concat([{ id:m.requestId, amount, type, description, provider:"quickbooks-ach", status:"succeeded", testMode:true, processedAt:new Date().toISOString(), processedBy: achActorName() }]);
+    closeModal(); return;
+  }
+  setAchBusy(true);
+  try{
+    const { data } = await withTimeout(fns.httpsCallable("chargeClientAch")({ clientId: m.clientId, amount, type, description, requestId: m.requestId, pin, by: achActorName() }), 110000, "Charging the bank account");
+    closeModal();
+    if(data && data.ok) alert(`Sent: $${amount.toFixed(2)} ACH debit submitted. It settles over the next few days — check the payment list for status.`);
+    else alert(`Declined: ${(data && data.payment && data.payment.note) || "the bank declined this"}. It's logged on the payment list. Nothing was charged.`);
+  }catch(e){
+    setAchBusy(false);
+    achModalError(cardErrorText(e));
+  }
+}
+async function submitRemoveAch(){
+  const m = state.modal; if(!m || m.busy) return;
+  const pin = document.getElementById("ach_pin").value.trim();
+  if(!pin){ achModalError("Enter the billing PIN."); return; }
+  if(state.qbPaymentsStatus && state.qbPaymentsStatus.preview){
+    const c = state.clients.find(x=>x.id===m.clientId); if(c) delete c.achOnFile;
+    closeModal(); return;
+  }
+  setAchBusy(true);
+  try{
+    await withTimeout(fns.httpsCallable("removeAchOnFile")({ clientId: m.clientId, pin, by: achActorName() }), 30000, "Removing the bank account");
+    closeModal();
+  }catch(e){
+    setAchBusy(false);
+    achModalError(cardErrorText(e));
   }
 }
 
@@ -18581,6 +18867,7 @@ function renderModal(){
     : state.modal.type==="renewalDecision" ? renderRenewalDecisionModal()
     : state.modal.type==="reportCoverNote" ? renderReportCoverNoteModal()
     : state.modal.type==="cardAction" ? renderCardActionModal()
+    : state.modal.type==="achAction" ? renderAchActionModal()
     : "";
   const NON_DISMISSABLE_MODALS = ["changeCodeGate","waitingOnRateGate","agreementGate","handbookGate","idUploadGate","w9UploadGate","appGuide","weeklyTaskReview"];
   const dismissable = !NON_DISMISSABLE_MODALS.includes(state.modal.type);

@@ -1737,6 +1737,18 @@ exports.saveCardOnFile = cardpointe.saveCardOnFile;
 exports.chargeClientCard = cardpointe.chargeClientCard;
 exports.removeCardOnFile = cardpointe.removeCardOnFile;
 
+// QuickBooks Payments ACH bank-account-on-file + charging, through the
+// same QuickBooks connection as the Scorecard sync. See the comment at
+// the top of quickbookspayments.js for how money moves and who can use it.
+const quickbookspayments = require("./quickbookspayments");
+exports.getQuickBooksPaymentsStatus = quickbookspayments.getQuickBooksPaymentsStatus;
+exports.findQuickBooksCustomer = quickbookspayments.findQuickBooksCustomer;
+exports.linkQuickBooksCustomer = quickbookspayments.linkQuickBooksCustomer;
+exports.checkExistingAchOnFile = quickbookspayments.checkExistingAchOnFile;
+exports.saveAchOnFile = quickbookspayments.saveAchOnFile;
+exports.chargeClientAch = quickbookspayments.chargeClientAch;
+exports.removeAchOnFile = quickbookspayments.removeAchOnFile;
+
 // ---- Automatic weekly client recaps (functions/weeklyReports.js) ----
 const createWeeklyReports = require("./weeklyReports");
 const weeklyReports = createWeeklyReports({
