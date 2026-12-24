@@ -8001,7 +8001,12 @@ async function connectQuickBooks(){
       + "?client_id=" + encodeURIComponent(data.clientId)
       + "&redirect_uri=" + encodeURIComponent(data.redirectUri)
       + "&response_type=code"
-      + "&scope=com.intuit.quickbooks.accounting"
+      // Payments scope added (Dec 2026) for ACH on-file/charging — an
+      // existing connection made before this change only has the
+      // accounting scope, so it must be disconnected and reconnected once
+      // to actually pick up payments access (Intuit grants scopes at
+      // authorization time, not retroactively to an existing token).
+      + "&scope=" + encodeURIComponent("com.intuit.quickbooks.accounting com.intuit.quickbooks.payment")
       + "&state=" + encodeURIComponent(data.state);
     openOAuthUrl(authUrl);
   }catch(err){
