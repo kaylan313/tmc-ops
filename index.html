@@ -12342,30 +12342,32 @@ async function submitRemoveAch(){
   }
 }
 
-// ---- Finance tab (Dec 2026) — Heidi's monthly bank-statement
-// reconciliation against every CardPointe charge, the full transaction
-// ledger, manually-logged business expenses, and a monthly P&L (Income,
-// Payroll, Card fees, expenses by category, Net margin) with a CSV export
-// for the CPA. Admin + Docs & Billing Lead only (canManageCards()), same
-// gate as the card actions above. Payroll and Income are computed from
-// data the app already has (time entries, CardPointe charges) — nothing
-// re-entered by hand for those two. This is independent of the Scorecard
-// tab's own QuickBooks-sourced numbers; keep QuickBooks connected
-// alongside this until this report has been used for a few real months
-// and proven to cover everything QuickBooks did.
+// ---- Finance tab (Dec 2026, extended to ACH Dec 2026) — Heidi's monthly
+// bank-statement reconciliation against every charge (CardPointe cards and
+// QuickBooks ACH alike), the full transaction ledger, manually-logged
+// business expenses, and a monthly P&L (Income, Payroll, Processing fees,
+// expenses by category, Net margin) with a CSV export for the CPA. Admin +
+// Docs & Billing Lead only (canManageCards()), same gate as the card/ACH
+// actions above. Payroll and Income are computed from data the app already
+// has (time entries, card + ACH charges) — nothing re-entered by hand for
+// those two. This is independent of the Scorecard tab's own
+// QuickBooks-sourced numbers; keep QuickBooks connected alongside this
+// until this report has been used for a few real months and proven to
+// cover everything QuickBooks did.
 let bankStatementsSubscribed = false;
 function ensureBankStatementsSubscribed(){
   if(bankStatementsSubscribed || !FIREBASE_AVAILABLE) return;
   bankStatementsSubscribed = true;
   subscribe("bankStatements", items=>{ state.bankStatements = items; if(!state.modal) render(); });
 }
-// Every CardPointe charge across every client, flattened into one list —
-// client.payments is the only place these live today, one array per client.
-function allCardPayments(){
+// Every charge across every client — card (CardPointe) and bank transfer
+// (QuickBooks ACH) alike — flattened into one list. client.payments is the
+// only place these live today, one array per client.
+function allClientPayments(){
   const rows = [];
   state.clients.forEach(c=>{
     if(c.id===INTERNAL_CLIENT_ID) return;
-    (c.payments||[]).filter(p=>p.provider==="cardpointe").forEach(p=>{
+    (c.payments||[]).filter(p=>p.provider==="cardpointe"||p.provider==="quickbooks-ach").forEach(p=>{
       rows.push({ ...p, clientId:c.id, clientName:c.name });
     });
   });
@@ -12424,9 +12426,9 @@ function reconcilePayment(clientId, paymentId, statementId, depositedAmount){
 
 // ---- Expenses + monthly P&L (Dec 2026) — the other half of Finance:
 // Payroll and Income come from data the app already has (time entries +
-// CardPointe charges); everything else (rent, software, insurance, ad
+// card/ACH charges); everything else (rent, software, insurance, ad
 // spend, vendor/contractor payments, bank fees) has nowhere to live until
-// now. "Payroll" and "Card processing fees" are deliberately NOT options
+// now. "Payroll" and "Processing fees" are deliberately NOT options
 // here — those are computed automatically below, never manually logged,
 // so they can't get double-counted.
 const EXPENSE_CATEGORIES = ["Rent","Software/Subscriptions","Insurance","Advertising","Vendor/Contractor Payments","Bank Fees","Other"];
@@ -12483,19 +12485,19 @@ function financeMonthRange(){
 function monthlyPnl(){
   const { year, month, start, end } = financeMonthRange();
   const inRange = iso => { const d = new Date(iso); return d>=start && d<end; };
-  const income = allCardPayments().filter(p=>p.status==="succeeded" && inRange(p.processedAt)).reduce((s,p)=>s+(p.amount||0),0);
-  const cardFees = allCardPayments().filter(p=>p.status==="succeeded" && p.reconciled && p.depositedAmount!=null && inRange(p.processedAt)).reduce((s,p)=>s+(p.amount-p.depositedAmount),0);
+  const income = allClientPayments().filter(p=>p.status==="succeeded" && inRange(p.processedAt)).reduce((s,p)=>s+(p.amount||0),0);
+  const processingFees = allClientPayments().filter(p=>p.status==="succeeded" && p.reconciled && p.depositedAmount!=null && inRange(p.processedAt)).reduce((s,p)=>s+(p.amount-p.depositedAmount),0);
   const payroll = monthlyPayrollCost(year, month);
   const monthExpenses = (state.expenses||[]).filter(e=> e.date >= toLocalDateInputValue(start) && e.date < toLocalDateInputValue(end));
   const byCategory = EXPENSE_CATEGORIES.map(cat=>({ category:cat, total: monthExpenses.filter(e=>e.category===cat).reduce((s,e)=>s+(e.amount||0),0) })).filter(r=>r.total>0);
   const manualTotal = monthExpenses.reduce((s,e)=>s+(e.amount||0),0);
-  const totalExpenses = payroll + cardFees + manualTotal;
-  return { income, cardFees, payroll, byCategory, manualTotal, totalExpenses, margin: income-totalExpenses, monthExpenses };
+  const totalExpenses = payroll + processingFees + manualTotal;
+  return { income, processingFees, payroll, byCategory, manualTotal, totalExpenses, margin: income-totalExpenses, monthExpenses };
 }
 function exportMonthlyPnlCsv(){
   const p = monthlyPnl();
   const label = financeMonthKey();
-  const rows = [["Category","Amount"], ["Income (CardPointe charges)", p.income.toFixed(2)], ["", ""], ["Payroll", (-p.payroll).toFixed(2)], ["Card processing fees", (-p.cardFees).toFixed(2)]];
+  const rows = [["Category","Amount"], ["Income (card & ACH charges)", p.income.toFixed(2)], ["", ""], ["Payroll", (-p.payroll).toFixed(2)], ["Processing fees", (-p.processingFees).toFixed(2)]];
   p.byCategory.forEach(r=> rows.push([r.category, (-r.total).toFixed(2)]));
   rows.push(["", ""], ["Total expenses", (-p.totalExpenses).toFixed(2)], ["Net margin", p.margin.toFixed(2)]);
   downloadCsv("tmc-pnl-" + label + ".csv", rows);
@@ -12504,7 +12506,7 @@ function renderFinanceTab(){
   ensureBankStatementsSubscribed();
   ensureExpensesSubscribed();
   const filter = state.financeFilter || "all";
-  const all = allCardPayments();
+  const all = allClientPayments();
   const approved = all.filter(p=>p.status==="succeeded");
   const visible = filter==="reconciled" ? approved.filter(p=>p.reconciled)
     : filter==="unreconciled" ? approved.filter(p=>!p.reconciled)
@@ -12523,7 +12525,7 @@ function renderFinanceTab(){
   const marketPartners = state.settings.assistants.filter(a=>a.isMarketPartner && a.active!==false);
   return `
     <h2>Finance</h2>
-    <div class="small" style="margin-bottom:14px;">Every CardPointe charge in one place, reconciled monthly against the bank statement, plus a monthly Income/Expense report for your CPA. This covers card payments only — the Scorecard tab's own numbers are separate and still come from QuickBooks.</div>
+    <div class="small" style="margin-bottom:14px;">Every card (CardPointe) and bank transfer (QuickBooks ACH) charge in one place, reconciled monthly against the bank statement, plus a monthly Income/Expense report for your CPA. The Scorecard tab's own numbers are separate and still come from QuickBooks directly.</div>
     <div class="stat-row">
       <div class="stat-tile"><div class="stat-label">Total charged (approved)</div><div class="stat-value">$${totalCharged.toFixed(2)}</div></div>
       <div class="stat-tile ${totalCharged-totalReconciled>0?'status-warn':''}"><div class="stat-label">Not yet reconciled</div><div class="stat-value">$${(totalCharged-totalReconciled).toFixed(2)}</div></div>
@@ -12541,18 +12543,18 @@ function renderFinanceTab(){
       </div>
       <table class="data-table">
         <tbody>
-          <tr><td>Income (CardPointe charges)</td><td style="text-align:right;">$${pnl.income.toFixed(2)}</td></tr>
+          <tr><td>Income (card &amp; ACH charges)</td><td style="text-align:right;">$${pnl.income.toFixed(2)}</td></tr>
           <tr><td style="padding-left:18px;">Payroll</td><td style="text-align:right;">&minus;$${pnl.payroll.toFixed(2)}</td></tr>
-          <tr><td style="padding-left:18px;">Card processing fees</td><td style="text-align:right;">&minus;$${pnl.cardFees.toFixed(2)}</td></tr>
+          <tr><td style="padding-left:18px;">Processing fees</td><td style="text-align:right;">&minus;$${pnl.processingFees.toFixed(2)}</td></tr>
           ${pnl.byCategory.map(r=>`<tr><td style="padding-left:18px;">${escHtml(r.category)}</td><td style="text-align:right;">&minus;$${r.total.toFixed(2)}</td></tr>`).join("")}
           <tr style="border-top:1px solid var(--cream-dark);"><td><strong>Net margin</strong></td><td style="text-align:right;"><strong>$${pnl.margin.toFixed(2)}</strong></td></tr>
         </tbody>
       </table>
-      <div class="small" style="margin-top:6px;">Payroll and card fees are computed automatically from logged hours and reconciled charges — only the categories below are entered by hand.</div>
+      <div class="small" style="margin-top:6px;">Payroll and processing fees are computed automatically from logged hours and reconciled charges — only the categories below are entered by hand.</div>
     </div>
     <div class="card">
       <h3>Business expenses</h3>
-      <div class="small" style="margin-bottom:8px;">Rent, software, insurance, ad spend, vendor/contractor payments, bank fees — anything that isn't payroll or a card processing fee (those are automatic, above).</div>
+      <div class="small" style="margin-bottom:8px;">Rent, software, insurance, ad spend, vendor/contractor payments, bank fees — anything that isn't payroll or a processing fee (those are automatic, above).</div>
       ${pnl.monthExpenses.length ? `<div class="table-scroll"><table class="data-table">
         <thead><tr><th>Date</th><th>Category</th><th>Payee</th><th>Amount</th><th>Note</th><th></th></tr></thead>
         <tbody>
